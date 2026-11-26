@@ -44,6 +44,7 @@
     ],
     "doppler_smear_gain": 1.25,
     "enable_stop_and_go": false,
+    "target_scale_preset": "default",
     "seed": 42,
     "background_image_path": null
   },

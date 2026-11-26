@@ -1,187 +1,112 @@
 # 项目交接文档 — Video-SAR 动目标检测与跟踪
 
-> 生成时间：2026-11-25 13:27 GMT+8
+> 更新时间：2026-11-25 23:10 GMT+8
 > 适用对象：接手本项目的协作者或 Agent
 > 仓库：`https://github.com/ame858/weiboguangzi.git`
+> 当前分支：`fix/snl-alignment-p0`（基于 `main@8086aa0` 完成 Phase 0 纠偏与对齐重跑）
 
 ---
 
 ## 一、项目目标与当前范式
 
-微波光子 Ka 频段视频 SAR 动目标阴影建模与智能检测。**v2.0 的核心转向是"倒置数据主次"**：
+微波光子 Ka 频段视频 SAR 动目标阴影建模与智能检测。v2.0 的核心是**倒置数据主次**：
 
-- 以公开实测集（VSMB / SNL Eubank Gate）作为**不可作弊的盲测主门槛**
+- 公开实测集（VSMB / SNL Eubank Gate）作为**不可作弊的盲测主门槛**
 - 物理仿真与微波光子（MWP）链路退化收束为**独立可控的消融支线**
 - 严禁把 `real` 与 `synthetic` 指标混池求平均
 
-当前仓库里 v1 一代 CLI（`python -m videosar`）与 v2.0 基准 CLI（`python scripts/run_benchmark.py`）**并存**。新实验一律走 v2.0 入口。历史模块清单见 `docs/legacy-module-index.md`。
+v1 一代 CLI（`python -m videosar`，注：因 v2.0 替换 `simulation.py`/`config.py` 当前缺 `box_mean` 暂不可直接跑）与 v2.0 基准 CLI（`python scripts/run_benchmark.py`）并存。**新实验一律走 v2.0 入口**。历史模块清单见 [docs/legacy-module-index.md](legacy-module-index.md)。
 
 ---
 
-## 二、分支与工作区全景（关键，别踩坑）
+## 二、Phase 0 关键发现与修复（2026-11-25 晚）
 
-主工作区 `E:/workspace/weiboguangzi` 当前在 `main`，**有并发会话的未提交删除**（`任务大纲.md` 等 3 个教学文档），接手后不要在主工作区做 `checkout -b` / `reset --hard`。所有新工作请新建独立 worktree。
+### 1. 已定位并修复原 `snl_v2` 149 帧错位 Bug
+此前工单 4/5 在 `E:/workspace/weiboguangzi-refactor/data/snl_v2/` 上跑出全 0 `mAP@0.5`，原误判为“数据量不足”。经逐像素校验实证：
+- `snl_v2/frames/frame_00001.png` 与 `runs/snl-causal-study/eubank-gray-660x720.raw[0]`（MP4 零基第 `150` 帧）完全一致（`corr=1.0`, `max_diff=0`），即 `frame_00378.png` 对应 MP4 第 `527` 帧；
+- 而原 `snl_v2/gt.txt` 使用了 MP4 帧号 `150..527`（如 `fid=527` 对应 `000379.json`，与 `frame_00378` 相关系数 `0.9979`，与 `frame_00527` 仅 `0.6484`），导致所有训练/测试样本与真值框整体错位 149 帧！
 
-### 远端分支
+**已落地修复**：
+- 新增 `scripts/prepare_snl_aligned.py` 生成像素对齐数据集 `data/snl_v2_aligned/`（`gt.txt` 映射至 1-based `1..378`，恢复全部 369 帧 / 3216 框，锚点验证 `corr >= 0.992`）。
+- `videosar/datasets/snl.py` 新增 `gt_frame_offset` 参数及零匹配告警。
+- 重建严格隔离训练集 `data/proposal_v2_snl240/`（`--snl-min-train-frame 1 --snl-max-train-frame 240 --target-scale-preset snl_small`，120 序列 / 3000 帧）。
 
-| 分支 | 状态 |
-| :--- | :--- |
-| `origin/main` | 停在中转提交 `df48661`，本地 main 领先 5 个提交**尚未 push** |
-| `origin/feat/snl-arch-upgrade` | 仍有 6 个提交未合入 main（SegFormer / ResNet34-Transformer backbone 等），**不可删** |
+### 2. 对齐后的统一时间块切分与重跑基准（盲测区 `331–378`，48 帧 / 449 GT）
 
-`origin/feat/fastapi-web-workbench` 已确认完全合入并于 2026-11-25 删除。
+| 区段 | 对齐帧范围 | 对应 MP4 帧 | 帧数 | GT 框 | 用途 |
+| :--- | :--- | :--- | ---: | ---: | :--- |
+| train | 1–240 | 150–389 | 240 | 2060 | 真实训练帧；真实底图仅从此段提取 |
+| val | 241–295 | 390–444 | 55 | 494 | 选阈值/早停 |
+| guard | 296–330 | 445–479 | 35 | — | 隔离带（≥16 帧且越过第 308 与 323–330 缺失标注帧） |
+| **test** | **331–378** | **480–527** | **48** | **449** | **唯一盲测区（与原 `dev` 块同源）** |
 
-### 本地分支与工作区
+对齐重跑核心指标（详见 `deliverables/snl-sim2real-deep/REPORT.md`）：
 
-| 分支 | HEAD | worktree | 是否合入 main | 说明 |
-| :--- | :--- | :--- | :--- | :--- |
-| `main` | `589e1ca` | `E:/workspace/weiboguangzi` | — | 主线，ahead 5 未 push；工作区 dirty（他人所为） |
-| `refactor/data-first` | `c325e18` | `E:/workspace/weiboguangzi-refactor` | ✅ 已合入 | v2.0 数据层底座（提交 `0301e77`→`8693ffb`→`c325e18`） |
-| `feat/v2-detector-registry-and-baseline` | `291a425` | `E:/workspace/weiboguangzi-detector` | ✅ 已合入 | 因果检测器注册与基线 |
-| `feat/v2-web-ui-contract` | `6851c44` | `E:/workspace/weiboguangzi-webui` | ✅ 已合入 | FastAPI 对接 v2.0 四文件协议 |
-| `feat/fastapi-web-workbench` | `bf8ba5e` | `E:/workspace/weiboguangzi-web` | ✅ 已合入 | 远端已删，本地仍在 |
-| `feat/proposal-dataset-v2` | `d5e40cf` | `E:/workspace/weiboguangzi-proposal` | ✅ 已合入 main（2026-11-25 14:26） | **工单 4 成果**：申报书数据集 + 顶刊评测 |
-| `docs/legacy-module-index` | `8c93db9` | `E:/workspace/weiboguangzi-legacy-index` | ✅ 随 proposal 分支合入 | 历史模块导航 |
-| `docs/handoff-2026-11-25` | `0e247b5` | `E:/workspace/weiboguangzi-handoff` | ❌ 未合入 | 本交接文档 |
-| `feat/snl-arch-upgrade` | `98341a9` | — | ❌ 6 提交未合入 | backbone 升级，YOLO11-P2 的基础 |
-| `feat/snl-yolo11-p2` | `c9eb1fa` | — | ❌ 未合入 | 因果 YOLO11-P2 管线 |
-| `gui` / `workbuddy/*` | — | WorkBuddy 内置 worktree | — | GUI 与快照分支，非主线 |
+| 方法 | 组 | mAP@0.5 | mAP@0.3 | Recall@1FA | FA/frame | ms/帧 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| 中值背景差分 | `snl_train` | 0.0002 | 0.0036 | 0.0000 | 165.21 | — |
+| YOLO11n 3帧 | `synth_only` | 0.0000 | 0.0000 | 0.0000 | 75.23 | 17.1 |
+| YOLO11n 3帧 | `snl_train` | 0.0311 | 0.1931 | 0.0223 | 16.35 | 19.9 |
+| YOLO11n 3帧 | `snl_plus_aug` | **0.0480** | **0.2128** | **0.0379** | **10.40** | 32.4 |
+| YOLO11n-P2 3帧 | `snl_train` | 0.0330 | **0.2154** | 0.0290 | 23.46 | 21.1 |
+| YOLO11n-P2 3帧 | `snl_plus_aug` | 0.0351 | 0.1585 | **0.0379** | 15.88 | 16.9 |
+| U-Net 5帧 | `snl_train` | 0.0005 | 0.0200 | 0.0045 | 5.04 | 58.5 |
+| U-Net 5帧 | `snl_plus_aug` | 0.0001 | 0.0263 | 0.0022 | **3.75** | 80.1 |
 
-**合入状态**：main 已含 v2.0 全部主线成果（含工单 4），本地领先 origin 2 提交待 push。下一步再评估 `feat/snl-arch-upgrade`。
-
----
-
-## 三、已完成的工作（按时间）
-
-### 1. v2.0 数据层重构（`refactor/data-first`，已合入 main）
-- `proposal_data.py` 混测捷径作废（`LegacyProposalDataRemovedError`）
-- `metrics.py` / `experiment.py` 改目标级 FROC、Recall@FA、mAP@0.5/0.3、MOTA/IDF1/HOTA，修复空场景 NaN；硬隔离 real/synthetic
-- 新增 `datasets/base.py`（因果滑窗 + 512×512 切块 + 序列 ID 切分）、`vsmb.py`、`snl.py`
-- `config.py` 分辨率下限 256×256；`simulation.py` 多目标曲线轨迹 + 静态遮挡；`mwp.py` 默认关闭
-- 归档失效旧测试到 `legacy/tests/`；`eval-vsmb` / `eval-snl` CLI 补全为完整评测
-
-### 2. v2.0 检测器与 Web 协议（已合入 main）
-- `videosar/detectors.py`：因果检测器注册（`get_detector` / `list_detectors`）
-- FastAPI 工作台按 v2.0 四文件协议读取 `config.json` / `metrics.json` / `summary.csv` / `froc_curve.csv`，分区展示 FROC
-
-### 3. 工程清理（2026-11-25）
-- 删除远端已合入分支 `feat/fastapi-web-workbench`
-- 新增 `docs/legacy-module-index.md` 历史模块导航，不移动文件
-
-### 4. 申报书数据集与顶刊评测（`feat/proposal-dataset-v2`，**未合入**）
-提交 `d5e40cf`，8 文件 +661/−10：
-- **A** `simulation.py`：速度-阴影耦合、`enable_stop_and_go` 停启轨迹、`shadow_masks` / `static_distractor_mask` / `kinematics` 三件套；`export_mot_directory` 输出 6 类文件
-- **B** `scripts/build_proposal_dataset.py`：6 分区 120 组×25 帧=3000 帧；`--smoke-scale` 12 组×8 帧；SNL 底图严格只读 ≤600 帧；`train_norm_stats` 仅来自 `id_train`
-- **C** 双传统基线（单帧低灰度阈值 + 时序背景差分，均支持掩膜返回）；像素级 F1/IoU、运动学速度/航向反演指标（空场景零 NaN）；`evaluate_split` 扩展 condition_tag / 耗时 / 像素 / 运动学字段
-- **D** 5 项新单测；快照 zip/txt 加 gitignore
+**对齐重跑关键结论**：
+- 修复错位后，真实盲测确立非零基准与正向 Sim-to-Real 增益（`YOLO11n` 上 `snl_plus_aug - snl_train = +0.0169 mAP@0.5`，虚警降 36%）。
+- `mAP@0.3 (0.215)` 显著高于 `mAP@0.5 (0.048)`，证明后续主攻方向为**帧间局部配准 + 高分辨切块训练 + 小目标框定位/对比度对齐**。
 
 ---
 
-## 四、数据资产现状（**关键限制**）
+## 三、环境与沙盒注意事项
 
-| 数据集 | 路径 | 状态 |
+1. GPU 环境：`RTX 4070 Laptop (8188 MiB)`，`torch 2.7.1+cu126`，`ultralytics 8.4.218`。
+2. 沙盒内跑 Ultralytics 必须设置 `YOLO_CONFIG_DIR` 与 `MPLCONFIGDIR` 到仓库 `runs/` 下（`scripts/run_snl_sim2real_yolo.py` 已内置）。
+3. `tests/test_videosar_ui.py` 中的 `V2ApiTest` 使用 `starlette.testclient`（Windows `ProactorEventLoop._make_self_pipe` 需要环回 socketpair），在标准沙盒中会被网络策略阻塞，需在非沙盒下运行 UI API 测试；`tests/test_deliverables_compile.py` 与 `tests/test_videosar_refactor.py` 可直接在沙盒内跑通。
+
+---
+
+## 四、下一步总体路线（Phase 1 → Phase 3）
+
+| 阶段 | 核心事项 | 备注 |
 | :--- | :--- | :--- |
-| SNL Eubank Gate | `E:/workspace/weiboguangzi-refactor/data/snl_v2/frames/` | 899 帧（`frame_00001.png`–`frame_00899.png`），已有 `gt.txt` |
-| VSMB | — | **本地无原始数据**，全盘未找到；`outputs/vsmb_v2_baseline` 是空目录 |
-| proposal_v2（生成集） | `E:/workspace/weiboguangzi-proposal/data/proposal_v2/` | 2026-11-25 全量生成：120 序列 / 3000 帧 / 199MB，已被 gitignore 排除 |
+| **Phase 1（数据补齐）** | 1) 按标准规范通过 `jiang-tree.json` + `acquire.py` 解封/补齐 SNL 后段标注（恢复 `617–900` 测试区）；2) 激活 `runs/snl-causal-study/external-sar/` 中已落盘的 7 段 ICEYE `_VID.mp4` 与 3 段 VSDFormer 视频作跨场景空场虚警与注入测试（不再死等失效的 VSMB 网盘） | 若 VSMB 镜像恢复，直接接入 `VSMBDataset` |
+| **Phase 2（算法突破）** | 1) 因果局部帧间配准压制机载视角漂移；2) 基于 `512×512` / `256×256` 重叠瓦片训练 `YOLO11-P2` / `MiT-b0` 中心检测器并接入 `videosar/detectors.py` 统一走 `run_benchmark.py`；3) 将仿真阴影对比度校准至 SNL 实测 5 级暗度范围，攻克 `synth_only` 与 `ood_speed` 停启跟踪 | 解决当前 `mAP@0.3` 高但 `mAP@0.5` 低的框定位瓶颈 |
+| **Phase 3（MWP 闭环与交付）** | 将 `MicrowavePhotonicsChannel` 从图像域后处理接入慢时间/回波相干成像域（真实反映线宽相噪导致的方位散焦与阴影对比度损失），打通 FastAPI 工作台展示并定稿结题报告 | 同步清理 `python -m videosar` v1 遗留断链与已合入旧 worktree |
 
-### 全量数据集已生成（2026-11-25，可复现）
+---
+
+## 五、常用运行命令（对齐版，仓库根目录）
 
 ```powershell
-python scripts/build_proposal_dataset.py `
-  --snl-train-frames-dir E:/workspace/weiboguangzi-refactor/data/snl_v2 `
-  --output-dir data/proposal_v2
+# 核心单测（18 项，含对齐与防泄露检查）
+.\.venv\Scripts\python.exe -m unittest tests/test_deliverables_compile.py tests/test_videosar_refactor.py -v
+
+# 1. 重建对齐版 SNL 数据集
+.\.venv\Scripts\python.exe scripts/prepare_snl_aligned.py
+
+# 2. 重建严格隔离仿真训练集（底图仅读 1..240）
+.\.venv\Scripts\python.exe scripts/build_proposal_dataset.py `
+  --snl-train-frames-dir data/snl_v2_aligned `
+  --snl-min-train-frame 1 --snl-max-train-frame 240 `
+  --target-scale-preset snl_small --output-dir data/proposal_v2_snl240
+
+# 3. 跑通传统 + GPU 深度对照并生成汇总报告
+.\.venv\Scripts\python.exe scripts/run_snl_sim2real.py
+.\.venv\Scripts\python.exe scripts/run_snl_sim2real_yolo.py --epochs 60 --batch 8 --imgsz 736
+.\.venv\Scripts\python.exe scripts/run_snl_sim2real_yolo.py --model-yaml deliverables/snl-causal-study/yolo11n_p2.yaml --route-tag yolo11n_p2_3frame --work-dir runs/yolo_p2_sim2real_aligned --report-name yolo_p2_report.json --csv-name yolo_p2_contrast.csv --epochs 60 --batch 8 --imgsz 736
+.\.venv\Scripts\python.exe scripts/run_snl_sim2real_unet.py --epochs 40 --batch 4 --device cuda
+.\.venv\Scripts\python.exe scripts/build_snl_sim2real_report.py
 ```
-
-`dataset_manifest.json` 实测关键字段：
-```
-total_sequences = 120, total_frames = 3000
-real_bg_used = true, snl_max_train_frame_used = 600
-splits = {id_train:54, id_val:18, id_test:18, ood_speed:10, ood_background:10, ood_mwp_noise:10}
-120 个 sequence_id 全唯一；真实 SNL 底图仅用于 id_train（39 组），其余 5 个分区为 0
-train_norm_stats = {mean:95.80, std:35.93, p01:34, p99:200}（受真实底图影响，与 smoke 的 130.47 不同，属正常）
-```
-
-### 已知不可用的跑分（**根因已定位：缺测试区真值**）
-
-`outputs/v2_eval_snl_baseline/metrics.json` 与 `outputs/snl_v2_baseline/metrics.json` 虽有 `real_blind_eval` 分区，但：
-
-```
-num_gt = 0, num_pred = 13973, map50 = 0.0, FA/frame = 49.37, empty_scene = True
-```
-
-**根因（已查清，非代码 bug）**：`data/snl_v2/gt.txt` 共 3216 行标注，但 frame_id 只覆盖 **150–527**（369 个唯一帧），而标准 SNL 测试区是 **617–900**，两者完全不重叠——测试区标注行数为 0。全仓仅此一份 SNL gt；`runs/snl-eubank-check/community-annotations.zip` 是 2020 年的分割掩膜包，不含 617+ 框标注。
-
-**结论**：Sim-to-Real 增益对照（617–900 盲测）目前**无法产出有效指标**。需要补充覆盖 617–900 的测试区框标注，或确认现有标注可平移，否则不要硬跑、更不要写进报告。
 
 ---
 
-## 五、如何运行（Windows PowerShell，仓库根目录）
+## 六、红线
 
-```powershell
-# 用项目虚拟环境
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-
-# v2.0 冒烟评测（合成，generate 标准 4 文件）
-.\.venv\Scripts\python.exe scripts/run_benchmark.py --mode smoke --output-dir outputs/smoke_baseline
-
-# 申报书数据集（smoke 12 组 / 全量 120 组）
-.\.venv\Scripts\python.exe scripts/build_proposal_dataset.py --smoke-scale --output-dir outputs/proposal_smoke
-.\.venv\Scripts\python.exe scripts/build_proposal_dataset.py --output-dir data/proposal_v2
-
-# SNL 真实盲测（需先确认 GT 对齐问题）
-.\.venv\Scripts\python.exe scripts/run_benchmark.py --mode eval-snl --data-root data/snl_v2 --output-dir outputs/snl_blind
-```
-
-依赖安装必须用清华源：
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-```
-
-**验收基线**：45 项测试全部通过（1 skipped）；smoke mAP@0.5 ≈ 0.029（合成，非实测）。
-
----
-
-## 六、红线（务必遵守）
-
-1. 不碰主工作区 `E:/workspace/weiboguangzi` 的未提交文件（并发会话所有）。
-2. 不把 `real` 与 `synthetic` 混池；不重新启用 `proposal_data.py` 混测逻辑；分辨率不得低于 256×256。
-3. SNL 真实无车底图**只允许读前 600 帧**（1–600 训练集），绝不读 601–900。
-4. 归一化统计量（mean/std/p01/p99）**只允许从 `id_train` 计算**。
-5. 像素级指标在空场景必须返回有限值（当前实现返回 1.0），禁止 NaN/Inf。
-6. `feat/snl-arch-upgrade` 不可删（6 提交未合入，是 YOLO11-P2 基础）。
-7. pip 一律加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`。
-
----
-
-## 七、待办与优先级
-
-| 优先级 | 事项 | 阻塞 / 备注 |
-| :--- | :--- | :--- |
-| P0 | 获取覆盖 SNL 617–900 的测试区框标注 | **根因已定位**：现有 gt 只到 527；阻塞全部真实盲测与 Sim-to-Real 对照 |
-| P0 | 获取 VSMB 原始数据（45 序列 / 1024×1024） | 本地缺失，主基准无法跑 |
-| P1 | push main 的 2 个本地领先提交到 origin | 已合入工单 4，待 push |
-| P1 | 主工作区 3 个教学文档的删除：确认是并发会话有意删除还是误操作 | 未经确认不要恢复（合并时已用 stash 完整保护） |
-| P2 | 评估 `feat/snl-arch-upgrade` 的 backbone 工作是否合入 | 6 提交，YOLO11-P2 依赖 |
-| P2 | 合并 `docs/handoff-2026-11-25` 交接文档 | 1 提交 |
-| P3 | 历史脚本/目录归档到 `legacy/` | 耦合深，见 legacy-module-index 前置条件 |
-
-### 2026-11-25 已完成（从原待办移除）
-
-- ✅ `feat/proposal-dataset-v2` 合入 main（`d5e40cf`，经 stash 保护并发状态后快进）
-- ✅ `docs/legacy-module-index` 随 proposal 分支合入
-- ✅ 全量生成 120 组 / 3000 帧数据集（199MB，manifest 已核对，真实底图不越界）
-- ✅ SNL `num_gt=0` 根因查清：GT 只覆盖 150–527，测试区 617–900 无标注
-
----
-
-## 八、文档与产物位置
-
-- 方案说明：`docs/legacy-module-index.md`（本分支）
-- 工作记录：`E:/workspace/weiboguangzi/.workbuddy/memory/2026-11-24.md`、`2026-11-25.md`
-- 标准评测产物：`config.json` / `metrics.json`（含 `real_blind_eval` + `synthetic_ablation`）/ `summary.csv` / `froc_curve.csv`
-- 申报书数据集清单：`outputs/proposal_smoke/dataset_manifest.json`（smoke 样例）
-
----
-
-**一句话总结**：v2.0 底座、工单 4 数据集工具链和 120 组 / 3000 帧全量生成都已就位并合入 main，但**实测盲测结论仍未建立**——SNL 标注只到 527 帧（测试区 617–900 无 GT）、VSMB 原始数据缺失。接手第一件事应该是补齐测试区标注，而不是继续加模型。
+1. 不碰主工作区原未提交文件（`.workbuddy/memory/2026-11-25.md`）。
+2. 不把 `real` 与 `synthetic` 混池；不重新启用 `proposal_data.py`；分辨率不得低于 256×256。
+3. SNL 底图**只允许读对齐后 `train` 窗口内**的帧（`1–240`），绝不越过 `guard`（`296–330`）或读取 `test`（`331–378`）。
+4. 归一化统计量**只从 `id_train` 计算**。
+5. 像素级指标空场景必须返回有限值，禁止 NaN/Inf。
+6. 阈值/早停**只能在 `val(241–295)` 选**，测试集 `331–378` 不得参与任何调参。

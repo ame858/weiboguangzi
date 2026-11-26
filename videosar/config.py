@@ -71,6 +71,9 @@ class SimulationConfig:
     shadow_contrast_range: Tuple[float, float] = (0.18, 0.45)
     doppler_smear_gain: float = 1.25         # Azimuth shift & defocusing smear strength
     enable_stop_and_go: bool = False         # Top-journal hard case: stop/start trajectories
+    target_scale_preset: Literal["default", "snl_small"] = "default"
+    # "default" keeps legacy vehicle-scale targets; "snl_small" shrinks injected
+    # shadows to the real SNL vehicle footprint (6-16 x 10-24 px, area 80-280 px).
     seed: int = 42
     background_image_path: Optional[str] = None
 

@@ -1,0 +1,4 @@
+split_name,domain,num_frames,num_gt,num_pred,map_50,map_30,precision_50,recall_50,fa_per_frame_50,recall_at_1_fa,mota,idf1,hota,id_switches,condition_tag,pixel_f1,region_iou,avg_frame_time_ms,speed_mae_mps
+snl_331_378_unet_synth_only,real,48,449,0,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0,synth_only,0.0000,0.0000,56.482,0.0000
+snl_331_378_unet_snl_train,real,48,449,246,0.0005,0.0200,0.0163,0.0089,5.0417,0.0045,-0.5256,0.0058,0.0152,2,snl_train,0.0000,0.0000,58.476,0.0000
+snl_331_378_unet_snl_plus_aug,real,48,449,181,0.0001,0.0263,0.0055,0.0022,3.7500,0.0022,-0.3964,0.0032,0.0142,0,snl_plus_aug,0.0000,0.0000,80.138,0.0000

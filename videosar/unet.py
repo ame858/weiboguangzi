@@ -4,7 +4,14 @@ from pathlib import Path
 import numpy as np
 
 from .center_box import CENTER_OUTPUTS, center_loss
-from .proposal_data import translate
+
+# ``translate`` lived in proposal_data, which v2.0 retired (it raises on import
+# of the legacy mixed pipeline). Registration is optional for the temporal U-Net
+# path, so import it lazily and fail only when ``align`` is actually called.
+try:  # pragma: no cover - import guard
+    from .proposal_data import translate  # type: ignore[attr-defined]
+except ImportError:  # pragma: no cover
+    translate = None
 
 
 UNET = "smp.Unet/resnet18/depth3"
@@ -37,6 +44,11 @@ def align(frames, correlate):
             continue
         y, x = correlate(reference, moving, upsample_factor=5, normalization=None)[0]
         if max(abs(x), abs(y)) <= 2.2 and (x or y):
+            if translate is None:
+                raise RuntimeError(
+                    "align() needs proposal_data.translate, which v2.0 retired. "
+                    "Use the causal temporal U-Net path instead of frame registration."
+                )
             offsets[t] = [x, y]
             registered[t] = translate(frames[t], x, y)
     return registered, offsets

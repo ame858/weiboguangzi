@@ -222,9 +222,12 @@ def run_contrast(args: argparse.Namespace) -> Dict[str, object]:
             else str(v)
             for k, v in artifacts.items()
         },
-        "note": "z_thresh tuned per regime on its own training data (synth sim / real SNL "
-                "150..399 / real SNL + real-bg-augmented sim), evaluated on frozen real "
-                "SNL 416..527. Backgrounds restricted to frames 150..399.",
+        "note": (
+            f"z_thresh tuned per regime on its own training data (synth sim / real SNL "
+            f"{args.train_start}..{args.train_end} / real SNL + real-bg-augmented sim), "
+            f"evaluated on frozen real SNL {test_frame_ids[0]}..{test_frame_ids[-1]}. "
+            f"Backgrounds restricted to frames {manifest.get('snl_train_frame_window')}."
+        ),
     }
     (out_dir / "sim2real_report.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -241,12 +244,12 @@ def run_contrast(args: argparse.Namespace) -> Dict[str, object]:
 
 def main() -> int:
     p = argparse.ArgumentParser(description="SNL Sim-to-Real gain contrast")
-    p.add_argument("--dataset-manifest", default="data/proposal_v2_snl399/dataset_manifest.json")
-    p.add_argument("--snl-root", default="E:/workspace/weiboguangzi-refactor/data/snl_v2")
-    p.add_argument("--train-start", type=int, default=150)
-    p.add_argument("--train-end", type=int, default=399)
-    p.add_argument("--guard-gap", type=int, default=16)
-    p.add_argument("--test-end", type=int, default=527)
+    p.add_argument("--dataset-manifest", default="data/proposal_v2_snl240/dataset_manifest.json")
+    p.add_argument("--snl-root", default="data/snl_v2_aligned")
+    p.add_argument("--train-start", type=int, default=1)
+    p.add_argument("--train-end", type=int, default=295)
+    p.add_argument("--guard-gap", type=int, default=35)
+    p.add_argument("--test-end", type=int, default=378)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--output-dir", default="deliverables/snl-sim2real-contrast")
     args = p.parse_args()

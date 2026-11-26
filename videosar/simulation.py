@@ -197,13 +197,23 @@ class VideoSARSimulator:
             )
             lane_offset = float(rng.choice([-8.0, -3.0, 3.0, 8.0]) + rng.uniform(-1.5, 1.5))
             att = float(rng.uniform(*self.sim_cfg.shadow_contrast_range))
+            if self.sim_cfg.target_scale_preset == "snl_small":
+                # Calibrated to the real SNL vehicle footprint: GT shadow boxes
+                # land near 6-16 px wide x 10-24 px tall (area 80-280 px).
+                length_m = float(rng.uniform(1.1, 2.6))
+                width_m = float(rng.uniform(1.4, 2.0))
+                height_m = float(rng.uniform(1.4, 2.6))
+            else:
+                length_m = float(rng.uniform(4.0, 6.2))
+                width_m = float(rng.uniform(1.8, 2.5))
+                height_m = float(rng.uniform(1.5, 2.8))
             targets.append(
                 MovingTargetSpec(
                     track_id=idx,
                     class_id=1,
-                    length_m=float(rng.uniform(4.0, 6.2)),
-                    width_m=float(rng.uniform(1.8, 2.5)),
-                    height_m=float(rng.uniform(1.5, 2.8)),
+                    length_m=length_m,
+                    width_m=width_m,
+                    height_m=height_m,
                     s0_px=s0,
                     lane_offset_px=lane_offset,
                     speed_mps=speed,

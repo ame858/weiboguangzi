@@ -1,93 +1,93 @@
 {
   "experiment": "SNL Sim-to-Real gain contrast (annotated subset)",
-  "git_commit": "d5e40cf57c2a7aa0885e090583af3f26d3344677",
+  "git_commit": "8086aa0273f79a1edcedf9e7eba09f216f6425e4",
   "seed": 42,
   "dataset_version": "proposal_v2",
   "train_frame_range": [
-    150,
-    399
+    1,
+    295
   ],
-  "guard_gap_frames": 16,
+  "guard_gap_frames": 35,
   "guard_frame_range": [
-    400,
-    415
+    296,
+    330
   ],
   "test_frame_range": [
-    416,
-    527
+    331,
+    378
   ],
-  "test_num_frames": 112,
-  "test_num_gt": 910,
+  "test_num_frames": 48,
+  "test_num_gt": 449,
   "snl_background_window": [
-    150,
-    399
+    1,
+    240
   ],
   "regimes": {
     "synth_only": {
-      "z_thresh": 1.2,
+      "z_thresh": 2.0,
       "train_tune_map_grid": {
-        "1.2": 0.12187773174935472,
-        "1.6": 0.1204102908229206,
-        "2.0": 0.09680416377147691,
-        "2.4": 0.06808606469016548,
-        "2.8": 0.038653346681415054,
-        "3.2": 0.022872948176215102,
-        "4.0": 0.0062156038532585065,
-        "5.0": 0.001016600816295217
+        "1.2": 0.14341940096314978,
+        "1.6": 0.20907222047226834,
+        "2.0": 0.22476001670555304,
+        "2.4": 0.19442117484882682,
+        "2.8": 0.1495251318218052,
+        "3.2": 0.10289347318924301,
+        "4.0": 0.037496916264399265,
+        "5.0": 0.016947012504457685
       },
-      "map_50": 7.5267198554869796e-06,
-      "map_30": 7.96100645191427e-05,
-      "fa_per_frame": 142.79464285714286,
-      "recall_50": 0.005494505494505495,
-      "num_gt": 910,
-      "num_pred": 15998
+      "map_50": 3.334292793096245e-05,
+      "map_30": 0.0006437027981981681,
+      "fa_per_frame": 69.5625,
+      "recall_50": 0.015590200445434299,
+      "num_gt": 449,
+      "num_pred": 3346
     },
     "snl_train": {
       "z_thresh": 1.2,
       "train_tune_map_grid": {
-        "1.2": 0.0,
-        "1.6": 0.0,
-        "2.0": 0.0,
+        "1.2": 0.0010975042496136225,
+        "1.6": 0.00024465496853465267,
+        "2.0": 4.0588154849608035e-05,
         "2.4": 0.0,
         "2.8": 0.0,
         "3.2": 0.0,
         "4.0": 0.0,
         "5.0": 0.0
       },
-      "map_50": 7.5267198554869796e-06,
-      "map_30": 7.96100645191427e-05,
-      "fa_per_frame": 142.79464285714286,
-      "recall_50": 0.005494505494505495,
-      "num_gt": 910,
-      "num_pred": 15998
+      "map_50": 0.00022314408305286153,
+      "map_30": 0.0036264668176440155,
+      "fa_per_frame": 165.20833333333334,
+      "recall_50": 0.062360801781737196,
+      "num_gt": 449,
+      "num_pred": 7958
     },
     "snl_plus_aug": {
-      "z_thresh": 1.2,
+      "z_thresh": 2.0,
       "train_tune_map_grid": {
-        "1.2": 0.11966177299027556,
-        "1.6": 0.11822101280795841,
-        "2.0": 0.09504408806654097,
-        "2.4": 0.06684813624125338,
-        "2.8": 0.03795055855993478,
-        "3.2": 0.022457076391193008,
-        "4.0": 0.006102592874108351,
-        "5.0": 0.0009981171650898495
+        "1.2": 0.14083173011381275,
+        "1.6": 0.20527535564492777,
+        "2.0": 0.2206742089137221,
+        "2.4": 0.19088624439702997,
+        "2.8": 0.14680649306140875,
+        "3.2": 0.10102268276762041,
+        "4.0": 0.03681515415050109,
+        "5.0": 0.016638885004376637
       },
-      "map_50": 7.5267198554869796e-06,
-      "map_30": 7.96100645191427e-05,
-      "fa_per_frame": 142.79464285714286,
-      "recall_50": 0.005494505494505495,
-      "num_gt": 910,
-      "num_pred": 15998
+      "map_50": 3.334292793096245e-05,
+      "map_30": 0.0006437027981981681,
+      "fa_per_frame": 69.5625,
+      "recall_50": 0.015590200445434299,
+      "num_gt": 449,
+      "num_pred": 3346
     }
   },
-  "map50_gain_snl_vs_synth": 0.0,
-  "map50_gain_aug_vs_snl": 0.0,
+  "map50_gain_snl_vs_synth": 0.00018980115512189907,
+  "map50_gain_aug_vs_snl": -0.00018980115512189907,
   "artifacts": {
     "config": "deliverables\\snl-sim2real-contrast\\config.json",
     "metrics": "deliverables\\snl-sim2real-contrast\\metrics.json",
     "summary": "deliverables\\snl-sim2real-contrast\\summary.csv",
     "froc": "deliverables\\snl-sim2real-contrast\\froc_curve.csv"
   },
-  "note": "z_thresh tuned per regime on its own training data (synth sim / real SNL 150..399 / real SNL + real-bg-augmented sim), evaluated on frozen real SNL 416..527. Backgrounds restricted to frames 150..399."
+  "note": "z_thresh tuned per regime on its own training data (synth sim / real SNL 1..295 / real SNL + real-bg-augmented sim), evaluated on frozen real SNL 331..378. Backgrounds restricted to frames [1, 240]."
 }

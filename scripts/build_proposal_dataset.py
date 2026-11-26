@@ -42,13 +42,17 @@ SPLIT_SPECS: List[Tuple[str, int, int, str]] = [
 ]
 
 
-def _config_for_split(split: str, resolution: int, num_frames: int, seed: int) -> Tuple[SimulationConfig, RadarConfig, MWPConfig]:
+def _config_for_split(
+    split: str, resolution: int, num_frames: int, seed: int,
+    target_scale_preset: str = "default",
+) -> Tuple[SimulationConfig, RadarConfig, MWPConfig]:
     """Return sim / radar / MWP configs for one split's condition arm."""
     sim_cfg = SimulationConfig(
         height=resolution,
         width=resolution,
         num_frames=num_frames,
         seed=seed,
+        target_scale_preset=target_scale_preset,  # type: ignore[arg-type]
     )
     radar_cfg = RadarConfig()
     mwp = MWPConfig(enabled=False)
@@ -150,7 +154,10 @@ def build_dataset(args: argparse.Namespace) -> Dict[str, object]:
             seq_counter += 1
             seed = args.seed * 100000 + seq_counter * 7919
             num_frames = 8 if args.smoke_scale else args.num_frames
-            sim_cfg, radar_cfg, mwp_cfg = _config_for_split(split_name, resolution, num_frames, seed)
+            sim_cfg, radar_cfg, mwp_cfg = _config_for_split(
+                split_name, resolution, num_frames, seed,
+                target_scale_preset=getattr(args, "target_scale_preset", "default"),
+            )
 
             # Real background for 70% of id_train groups when available.
             use_real = bool(real_bgs) and split_name == "id_train" and (gi % 10 < 7)
@@ -232,6 +239,11 @@ def main() -> int:
         "--snl-max-train-frame", type=int, default=600,
         help="Highest SNL frame index allowed for real-background extraction (1-based). "
              "Set to the train/test boundary (e.g. 399) to prevent background leakage.",
+    )
+    parser.add_argument(
+        "--target-scale-preset", choices=["default", "snl_small"], default="default",
+        help="snl_small shrinks injected shadows to the real SNL vehicle footprint "
+             "(6-16 x 10-24 px) so augmentation matches the target domain.",
     )
     parser.add_argument("--smoke-scale", action="store_true")
     args = parser.parse_args()

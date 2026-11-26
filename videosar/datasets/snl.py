@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Dict, List, Optional
+import warnings
 import cv2
 import numpy as np
 
@@ -66,6 +67,7 @@ class SNLDataset(VideoSARSequenceDataset):
         guard_gap_frames: int = 16,
         train_start_frame: int = 1,
         test_end_frame: Optional[int] = None,
+        gt_frame_offset: int = 0,
         window_size: int = 5,
         window_stride: int = 1,
         tile_size: int = 512,
@@ -96,6 +98,26 @@ class SNLDataset(VideoSARSequenceDataset):
         raw_ann: Dict[int, List[BoxDetection]] = (
             parse_mot_or_darklabel_gt(resolved_gt) if resolved_gt is not None else {}
         )
+        if gt_frame_offset != 0 and raw_ann:
+            shifted_ann: Dict[int, List[BoxDetection]] = {}
+            for fid, boxes in raw_ann.items():
+                new_fid = fid + int(gt_frame_offset)
+                if new_fid < 1:
+                    continue
+                shifted_ann[new_fid] = [
+                    BoxDetection(
+                        frame_id=new_fid,
+                        x1=b.x1,
+                        y1=b.y1,
+                        x2=b.x2,
+                        y2=b.y2,
+                        score=b.score,
+                        class_id=b.class_id,
+                        track_id=b.track_id,
+                    )
+                    for b in boxes
+                ]
+            raw_ann = shifted_ann
 
         # Temporal block split with guard gap to prevent window-overlap leakage.
         # All frame arguments are 1-based (matching GT frame_id and file names);
@@ -142,6 +164,17 @@ class SNLDataset(VideoSARSequenceDataset):
                     )
                     for b in raw_ann[orig_fid]
                 ]
+
+        if raw_ann and not remapped_ann:
+            min_gt, max_gt = min(raw_ann), max(raw_ann)
+            min_sel, max_sel = selected_indices[0] + 1, selected_indices[-1] + 1
+            warnings.warn(
+                f"SNLDataset split='{split}' selected frame indices {min_sel}..{max_sel}, "
+                f"which contains 0 GT boxes while gt.txt covers {min_gt}..{max_gt}. "
+                "Verify whether gt_frame_offset is needed.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         self.split = split
         self.original_frame_indices = [i + 1 for i in selected_indices]

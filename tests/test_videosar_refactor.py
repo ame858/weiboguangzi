@@ -150,6 +150,15 @@ class TestVideoSARRefactor(unittest.TestCase):
             self.assertEqual(min(snl_test.original_frame_indices), 23)
             self.assertTrue(len(snl_test) > 0)
 
+            # Verify gt_frame_offset repairs shifted GT frame IDs cleanly
+            shifted_gt = "\n".join(f"{f + 149},1,{30 + f * 2},120,16,12,1,1,1.0" for f in range(1, 31))
+            (root / "snl" / "shifted_gt.txt").write_text(shifted_gt + "\n", encoding="utf-8")
+            snl_shifted = SNLDataset(
+                root / "snl", split="test", gt_path=root / "snl" / "shifted_gt.txt",
+                train_end_frame=18, guard_gap_frames=4, gt_frame_offset=-149, window_size=5,
+            )
+            self.assertTrue(len(snl_shifted.sequences[0].annotations_by_frame) > 0)
+
     def test_eval_vsmb_writes_real_only_blind_metrics(self) -> None:
         """eval-vsmb logic must populate real_blind_eval and leave synthetic_ablation empty."""
         import importlib.util

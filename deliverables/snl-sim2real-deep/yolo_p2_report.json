@@ -1,0 +1,92 @@
+{
+  "route": "yolo11n_p2_3frame",
+  "git_commit": "8086aa0273f79a1edcedf9e7eba09f216f6425e4",
+  "seed": 42,
+  "base_weights": "runs/snl-yolo11-p2/weights/yolo11n.pt",
+  "model_yaml": "deliverables/snl-causal-study/yolo11n_p2.yaml",
+  "epochs": 60,
+  "imgsz": 736,
+  "conf": 0.02,
+  "train_frame_range": [
+    1,
+    240
+  ],
+  "val_frame_range": [
+    241,
+    295
+  ],
+  "guard_frame_range": [
+    296,
+    330
+  ],
+  "test_frame_range": [
+    331,
+    378
+  ],
+  "test_num_frames": 48,
+  "test_num_gt": 449,
+  "regimes": {
+    "synth_only": {
+      "weights": "E:\\workspace\\weiboguangzi\\runs\\yolo_p2_sim2real_aligned\\weights\\synth_only\\weights\\best.pt",
+      "weights_mb": 4.4,
+      "train_samples": 338,
+      "epochs": 60,
+      "map_50": 0.0,
+      "map_30": 0.0,
+      "recall_50": 0.0,
+      "precision_50": 0.0,
+      "fa_per_frame": 61.4375,
+      "recall_at_1_fa": 0.0,
+      "mota": -1.0801781737193763,
+      "idf1": 0.0,
+      "hota": 0.0022317305384305223,
+      "avg_frame_time_ms": 27.7786062499293,
+      "num_pred": 2949,
+      "num_gt": 449
+    },
+    "snl_train": {
+      "weights": "E:\\workspace\\weiboguangzi\\runs\\yolo_p2_sim2real_aligned\\weights\\snl_train\\weights\\best.pt",
+      "weights_mb": 4.4,
+      "train_samples": 240,
+      "epochs": 60,
+      "map_50": 0.03304431246385218,
+      "map_30": 0.21539118215990333,
+      "recall_50": 0.19821826280623608,
+      "precision_50": 0.07325102880658436,
+      "fa_per_frame": 23.458333333333332,
+      "recall_at_1_fa": 0.028953229398663696,
+      "mota": 0.0,
+      "idf1": 0.0,
+      "hota": 0.0,
+      "avg_frame_time_ms": 21.148414583308295,
+      "num_pred": 1215,
+      "num_gt": 449
+    },
+    "snl_plus_aug": {
+      "weights": "E:\\workspace\\weiboguangzi\\runs\\yolo_p2_sim2real_aligned\\weights\\snl_plus_aug\\weights\\best.pt",
+      "weights_mb": 4.4,
+      "train_samples": 480,
+      "epochs": 60,
+      "map_50": 0.0351016832549944,
+      "map_30": 0.1584654216747965,
+      "recall_50": 0.1915367483296214,
+      "precision_50": 0.10141509433962265,
+      "fa_per_frame": 15.875,
+      "recall_at_1_fa": 0.0378619153674833,
+      "mota": 0.0,
+      "idf1": 0.0,
+      "hota": 0.0,
+      "avg_frame_time_ms": 16.9052312499313,
+      "num_pred": 848,
+      "num_gt": 449
+    }
+  },
+  "map50_gain_aug_vs_snl": 0.002057370791142224,
+  "map50_gain_snl_vs_synth": 0.03304431246385218,
+  "artifacts": {
+    "config": "deliverables\\snl-sim2real-deep\\config.json",
+    "metrics": "deliverables\\snl-sim2real-deep\\metrics.json",
+    "summary": "deliverables\\snl-sim2real-deep\\summary.csv",
+    "froc": "deliverables\\snl-sim2real-deep\\froc_curve.csv"
+  }
+}
