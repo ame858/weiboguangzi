@@ -320,6 +320,7 @@ class VideoSARSimulator:
         """Generate a complete multi-target Video-SAR sequence with MOT annotations."""
         if self.sim_cfg.backend == "radarsimpy":
             return self._generate_radarsimpy_backend(sequence_id=sequence_id)
+        is_coherent_pulse = self.sim_cfg.backend == "coherent_pulse"
 
         rng = np.random.default_rng(self.sim_cfg.seed if seed is None else seed)
         h, w = self.sim_cfg.height, self.sim_cfg.width
@@ -492,10 +493,21 @@ class VideoSARSimulator:
 
             # Optional Microwave Photonics (MWP) complex-domain degradation
             if self.mwp_cfg.enabled:
-                rand_phase = rng.uniform(-np.pi, np.pi, size=(h, w))
-                complex_img = noisy_amp * np.exp(1j * rand_phase)
-                degraded_iq, diag = self.mwp_channel.apply(complex_img, rng=rng)
-                noisy_amp = np.abs(degraded_iq).astype(np.float32)
+                if is_coherent_pulse:
+                    # Coherent azimuth pulse-history domain: MWP phase walk & MZM
+                    # distortion act BEFORE azimuth focusing (FFT -> MWP -> IFFT),
+                    # causing true PSF defocusing and clutter leakage into shadows.
+                    terrain_phase = rng.uniform(-np.pi, np.pi, size=(h, w))
+                    scene_iq = noisy_amp * np.exp(1j * terrain_phase)
+                    slow_time_echo = np.fft.fft(scene_iq, axis=-1)
+                    degraded_echo, diag = self.mwp_channel.apply(slow_time_echo, rng=rng)
+                    focused_iq = np.fft.ifft(degraded_echo, axis=-1)
+                    noisy_amp = np.abs(focused_iq).astype(np.float32)
+                else:
+                    rand_phase = rng.uniform(-np.pi, np.pi, size=(h, w))
+                    complex_img = noisy_amp * np.exp(1j * rand_phase)
+                    degraded_iq, diag = self.mwp_channel.apply(complex_img, rng=rng)
+                    noisy_amp = np.abs(degraded_iq).astype(np.float32)
                 mwp_evm_values.append(diag["evm_rms"])
 
             # Normalize to [0, 1] SAR display dynamic range

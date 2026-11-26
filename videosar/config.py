@@ -57,7 +57,7 @@ class MWPConfig:
 class SimulationConfig:
     """High-fidelity Video-SAR simulation & real-background shadow injection config."""
 
-    backend: Literal["real_bg_injection", "radarsimpy"] = "real_bg_injection"
+    backend: Literal["real_bg_injection", "coherent_pulse", "radarsimpy"] = "real_bg_injection"
     height: int = 256                        # Minimum 256 (replaces legacy 96x64)
     width: int = 256                         # Minimum 256 (replaces legacy 96x64)
     num_frames: int = 32

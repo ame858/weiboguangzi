@@ -1,0 +1,5 @@
+split_name,domain,num_frames,num_gt,num_pred,map_50,map_30,precision_50,recall_50,fa_per_frame_50,recall_at_1_fa,mota,idf1,hota,id_switches,condition_tag,pixel_f1,region_iou,avg_frame_time_ms,speed_mae_mps
+snl_617_899_baseline,real,283,1415,10711,0.0000,0.0005,0.0018,0.0134,37.7809,0.0000,-7.5463,0.0015,0.0063,5,baseline,0.0000,0.0000,535.284,0.0000
+snl_617_899_synth_only_froc,real,283,1415,0,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0,synth_only,0.0000,0.0000,178.679,0.0000
+snl_617_899_snl_train_froc,real,283,1415,6990,0.0085,0.1203,0.0319,0.1576,23.9117,0.0170,0.0000,0.0000,0.0000,0,snl_train,0.0000,0.0000,175.075,0.0000
+snl_617_899_snl_plus_aug_froc,real,283,1415,5132,0.0058,0.1199,0.0357,0.1293,17.4876,0.0099,-0.0071,0.0000,0.0011,0,snl_plus_aug,0.0000,0.0000,174.683,0.0000

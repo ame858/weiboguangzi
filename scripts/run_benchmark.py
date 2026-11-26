@@ -174,7 +174,13 @@ def main() -> int:
         return 0
 
     if args.mode == "eval-vsmb":
-        ds = VSMBDataset(root_dir=args.data_root, split="test", tile_size=1024, tile_overlap=0)
+        ds = VSMBDataset(
+            root_dir=args.data_root,
+            split="test",
+            tile_size=1024,
+            tile_overlap=0,
+            normalize_db=(args.detector == "baseline"),
+        )
         results, artifacts = evaluate_real_dataset(ds, runner, "vsmb", "vsmb", detector)
         _record_detector_metadata(artifacts, args.detector)
         if not results:
@@ -189,7 +195,11 @@ def main() -> int:
         return 0
 
     if args.mode == "eval-snl":
-        ds = SNLDataset(root_dir=args.data_root, split="test")
+        ds = SNLDataset(
+            root_dir=args.data_root,
+            split="test",
+            normalize_db=(args.detector == "baseline"),
+        )
         results, artifacts = evaluate_real_dataset(ds, runner, "snl", "snl", detector)
         _record_detector_metadata(artifacts, args.detector)
         if not results:

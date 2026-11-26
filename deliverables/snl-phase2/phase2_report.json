@@ -1,0 +1,119 @@
+{
+  "git_commit": "cdb0e42822a500b57b2c4fe5b63d5cd979e278f9",
+  "seed": 42,
+  "feature_mode": "registered",
+  "tile_size": 384,
+  "tile_overlap": 64,
+  "imgsz": 512,
+  "epochs": 45,
+  "split": {
+    "train": [
+      1,
+      520
+    ],
+    "val": [
+      521,
+      600
+    ],
+    "guard": [
+      601,
+      616
+    ],
+    "test": [
+      617,
+      899
+    ],
+    "test_num_frames": 283,
+    "test_num_gt": 1415
+  },
+  "rows": [
+    {
+      "method": "median_diff_baseline",
+      "regime": "untrained",
+      "val_conf": null,
+      "val_f1_50": null,
+      "map_50": 2.45736539117377e-05,
+      "map_30": 0.0005237121071229309,
+      "op_precision_50": 0.0017738773223788628,
+      "op_recall_50": 0.01342756183745583,
+      "op_f1_50": 0.0031337621639452415,
+      "op_fa_per_frame": 37.78091872791519,
+      "recall_at_1_fa": 0.0,
+      "mota": -7.546289752650177,
+      "idf1": 0.0014844136566056407,
+      "hota": 0.0062839341334702285,
+      "avg_frame_time_ms": 535.2841003533854,
+      "num_pred_froc": 10711,
+      "num_gt": 1415
+    },
+    {
+      "method": "yolo11s_p2_registered_tile384",
+      "regime": "synth_only",
+      "val_conf": 0.15,
+      "val_f1_50": 0.0,
+      "map_50": 0.0,
+      "map_30": 0.0,
+      "op_precision_50": 0.0,
+      "op_recall_50": 0.0,
+      "op_f1_50": 0.0,
+      "op_fa_per_frame": 0.0,
+      "recall_at_1_fa": 0.0,
+      "mota": 0.0,
+      "idf1": 0.0,
+      "hota": 0.0,
+      "avg_frame_time_ms": 178.6792427561593,
+      "num_pred_froc": 0,
+      "num_pred_op": 0,
+      "num_gt": 1415,
+      "weights": "E:\\workspace\\weiboguangzi\\runs\\snl_phase2\\weights\\synth_only\\weights\\best.pt"
+    },
+    {
+      "method": "yolo11s_p2_registered_tile384",
+      "regime": "snl_train",
+      "val_conf": 0.05,
+      "val_f1_50": 0.13460231135282122,
+      "map_50": 0.008502016059312195,
+      "map_30": 0.12027808055155384,
+      "op_precision_50": 0.03920723825937096,
+      "op_recall_50": 0.12862190812720847,
+      "op_f1_50": 0.06009575697540037,
+      "op_fa_per_frame": 15.759717314487633,
+      "recall_at_1_fa": 0.01696113074204947,
+      "mota": 0.0,
+      "idf1": 0.0,
+      "hota": 0.0,
+      "avg_frame_time_ms": 175.07485547705633,
+      "num_pred_froc": 6990,
+      "num_pred_op": 4642,
+      "num_gt": 1415,
+      "weights": "E:\\workspace\\weiboguangzi\\runs\\snl_phase2\\weights\\snl_train\\weights\\best.pt"
+    },
+    {
+      "method": "yolo11s_p2_registered_tile384",
+      "regime": "snl_plus_aug",
+      "val_conf": 0.05,
+      "val_f1_50": 0.1353558926487748,
+      "map_50": 0.005833859985745744,
+      "map_30": 0.11991361147136098,
+      "op_precision_50": 0.03950758660177498,
+      "op_recall_50": 0.09752650176678446,
+      "op_f1_50": 0.05623471882640588,
+      "op_fa_per_frame": 11.855123674911662,
+      "recall_at_1_fa": 0.009893992932862191,
+      "mota": -0.007067137809187329,
+      "idf1": 0.0,
+      "hota": 0.0010575316285398183,
+      "avg_frame_time_ms": 174.683110600678,
+      "num_pred_froc": 5132,
+      "num_pred_op": 3493,
+      "num_gt": 1415,
+      "weights": "E:\\workspace\\weiboguangzi\\runs\\snl_phase2\\weights\\snl_plus_aug\\weights\\best.pt"
+    }
+  ],
+  "artifacts": {
+    "config": "deliverables\\snl-phase2\\config.json",
+    "metrics": "deliverables\\snl-phase2\\metrics.json",
+    "summary": "deliverables\\snl-phase2\\summary.csv",
+    "froc": "deliverables\\snl-phase2\\froc_curve.csv"
+  }
+}

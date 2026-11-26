@@ -45,13 +45,16 @@ SPLIT_SPECS: List[Tuple[str, int, int, str]] = [
 def _config_for_split(
     split: str, resolution: int, num_frames: int, seed: int,
     target_scale_preset: str = "default",
+    shadow_contrast_preset: str = "default",
 ) -> Tuple[SimulationConfig, RadarConfig, MWPConfig]:
     """Return sim / radar / MWP configs for one split's condition arm."""
+    contrast_range = (0.72, 0.90) if shadow_contrast_preset == "snl_weak" else (0.18, 0.45)
     sim_cfg = SimulationConfig(
         height=resolution,
         width=resolution,
         num_frames=num_frames,
         seed=seed,
+        shadow_contrast_range=contrast_range,
         target_scale_preset=target_scale_preset,  # type: ignore[arg-type]
     )
     radar_cfg = RadarConfig()
@@ -157,6 +160,7 @@ def build_dataset(args: argparse.Namespace) -> Dict[str, object]:
             sim_cfg, radar_cfg, mwp_cfg = _config_for_split(
                 split_name, resolution, num_frames, seed,
                 target_scale_preset=getattr(args, "target_scale_preset", "default"),
+                shadow_contrast_preset=getattr(args, "shadow_contrast_preset", "default"),
             )
 
             # Real background for 70% of id_train groups when available.
@@ -244,6 +248,10 @@ def main() -> int:
         "--target-scale-preset", choices=["default", "snl_small"], default="default",
         help="snl_small shrinks injected shadows to the real SNL vehicle footprint "
              "(6-16 x 10-24 px) so augmentation matches the target domain.",
+    )
+    parser.add_argument(
+        "--shadow-contrast-preset", choices=["default", "snl_weak"], default="default",
+        help="snl_weak calibrates shadow attenuation to (0.72, 0.90) matching real SNL weak contrast.",
     )
     parser.add_argument("--smoke-scale", action="store_true")
     args = parser.parse_args()

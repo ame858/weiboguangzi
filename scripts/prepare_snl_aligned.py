@@ -82,7 +82,7 @@ def prepare_aligned_snl(
         if not out_png.is_file():
             cv2.imwrite(str(out_png), raw[idx])
 
-    # Load provenance-verified boxes for annotation_index 2..379 -> aligned fid 1..378
+    # Load provenance-verified boxes for annotation_index 2..900 -> aligned fid 1..899
     archived = {
         int(row["annotation_index"]): row
         for row in json.loads(box_labels_path.read_text(encoding="utf-8"))
@@ -93,7 +93,7 @@ def prepare_aligned_snl(
     annotated_fids: List[int] = []
     anchor_checks: List[Dict[str, object]] = []
 
-    for ann_idx in range(2, 380):
+    for ann_idx in range(2, TOTAL + 2):
         aligned_fid = ann_idx - 1  # ann_idx 2 == raw[0] == frame_00001 (MP4 150)
         video_fid = ann_idx + 148
         assert video_fid - (VIDEO_START_FRAME - 1) == aligned_fid
@@ -125,7 +125,7 @@ def prepare_aligned_snl(
             raise RuntimeError(
                 f"Alignment verification failed at aligned_fid={aligned_fid} (ann={ann_idx}): corr={c_cur:.4f}"
             )
-        if aligned_fid in (1, 100, 240, 295, 331, 378):
+        if aligned_fid in (1, 240, 378, 520, 600, 617, 750, 899):
             anchor_checks.append({
                 "aligned_frame_id": aligned_fid,
                 "video_frame_index": video_fid,
@@ -146,6 +146,11 @@ def prepare_aligned_snl(
     missing_in_span = [
         f for f in range(1, max(annotated_fids) + 1) if f not in set(annotated_fids)
     ]
+    recommended = (
+        {"train": [1, 520], "val": [521, 600], "guard": [601, 616], "test": [617, 899]}
+        if max(annotated_fids) >= 899
+        else {"train": [1, 240], "val": [241, 295], "guard": [296, 330], "test": [331, 378]}
+    )
     manifest = {
         "dataset": "snl_v2_aligned",
         "total_frames": TOTAL,
@@ -156,12 +161,7 @@ def prepare_aligned_snl(
         "annotated_frame_count": len(annotated_fids),
         "total_gt_boxes": len(gt_rows),
         "missing_annotated_frames": missing_in_span,
-        "recommended_splits": {
-            "train": [1, 240],
-            "val": [241, 295],
-            "guard": [296, 330],
-            "test": [331, 378],
-        },
+        "recommended_splits": recommended,
         "anchor_alignment_checks": anchor_checks,
     }
     (output_dir / "alignment_manifest.json").write_text(

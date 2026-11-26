@@ -19,7 +19,12 @@ from videosar.config import (
     VideoSARConfig,
 )
 from videosar.data import verify_no_sequence_leakage
-from videosar.detectors import get_detector, list_detectors
+from videosar.detectors import (
+    compute_causal_registered_rgb,
+    get_detector,
+    list_detectors,
+    nms_detections,
+)
 from videosar.datasets.base import compute_tile_grid, split_sequence_ids
 from videosar.datasets.snl import SNLDataset
 from videosar.datasets.vsmb import VSMBDataset
@@ -305,10 +310,30 @@ class TestDetectorRegistry(unittest.TestCase):
 
     def test_registry_lists_baseline_and_rejects_unknown(self) -> None:
         self.assertIn("baseline", list_detectors())
+        self.assertIn("yolo11_p2_registered", list_detectors())
         detector = get_detector("baseline")
         self.assertEqual(detector.name, "baseline")
         with self.assertRaises(ValueError):
             get_detector("unknown")
+
+    def test_registered_features_and_nms_are_strictly_causal(self) -> None:
+        rng = np.random.default_rng(77)
+        frames_a = rng.integers(30, 180, size=(12, 64, 64), dtype=np.uint8)
+        frames_b = frames_a.copy()
+        frames_b[8:] = 250
+
+        feat_a = compute_causal_registered_rgb(frames_a, profile="registered")
+        feat_b = compute_causal_registered_rgb(frames_b, profile="registered")
+        np.testing.assert_array_equal(feat_a[:8], feat_b[:8])
+
+        boxes = [
+            BoxDetection(frame_id=1, x1=10, y1=10, x2=20, y2=20, score=0.9),
+            BoxDetection(frame_id=1, x1=11, y1=11, x2=21, y2=21, score=0.4),
+            BoxDetection(frame_id=1, x1=40, y1=40, x2=50, y2=50, score=0.7),
+        ]
+        kept = nms_detections(boxes, iou_thresh=0.45)
+        self.assertEqual(len(kept), 2)
+        self.assertAlmostEqual(kept[0].score, 0.9)
 
     def test_predict_sequence_is_strictly_causal(self) -> None:
         """Corrupting frames 8..11 must not change the outputs for frames 0..7."""
@@ -450,6 +475,39 @@ class TestDetectorRegistry(unittest.TestCase):
         self.assertEqual(res["matched_velocity_samples"], 1.0)
         for v in res.values():
             self.assertTrue(math.isfinite(float(v)))
+
+    def test_coherent_pulse_mwp_degrades_contrast_with_linewidth(self) -> None:
+        sim_cfg = SimulationConfig(
+            backend="coherent_pulse",
+            height=256,
+            width=256,
+            num_frames=6,
+            min_targets=2,
+            max_targets=2,
+            num_static_distractors=1,
+            seed=19,
+        )
+        ideal = VideoSARSimulator(sim_cfg, RadarConfig(), MWPConfig(enabled=False)).generate_sequence("ideal", seed=19)
+        narrow = VideoSARSimulator(
+            sim_cfg,
+            RadarConfig(),
+            MWPConfig(enabled=True, laser_linewidth_hz=1.0e3, mzm_modulation_index=0.25, optical_power_mw=10.0),
+        ).generate_sequence("narrow", seed=19)
+        severe = VideoSARSimulator(
+            sim_cfg,
+            RadarConfig(),
+            MWPConfig(enabled=True, laser_linewidth_hz=1.0e6, mzm_modulation_index=0.85, mzm_bias_drift_rad=0.15, optical_power_mw=2.0),
+        ).generate_sequence("severe", seed=19)
+
+        self.assertEqual(ideal.metadata["mwp_mean_evm_rms"], 0.0)
+        self.assertGreater(severe.metadata["mwp_mean_evm_rms"], narrow.metadata["mwp_mean_evm_rms"])
+
+        def _contrast(seq) -> float:
+            fg = seq.shadow_masks > 127
+            bg = ~fg
+            return float((seq.frames[bg].mean() - seq.frames[fg].mean()) / max(float(seq.frames[bg].mean()), 1e-6))
+
+        self.assertGreater(_contrast(ideal), _contrast(severe))
 
 
 if __name__ == "__main__":
