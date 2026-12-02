@@ -1,0 +1,2 @@
+split_name,domain,num_frames,num_gt,num_pred,map_50,map_30,precision_50,recall_50,fa_per_frame_50,recall_at_1_fa,mota,idf1,hota,id_switches,condition_tag,pixel_f1,region_iou,avg_frame_time_ms,speed_mae_mps
+snl_snl_eubank_gate_test,real,283,1415,2366,0.0109,0.1571,0.0672,0.1124,7.7986,0.0240,-0.2615,0.0066,0.0272,7,default,0.0000,0.0000,,0.0000

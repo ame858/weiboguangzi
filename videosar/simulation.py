@@ -18,6 +18,7 @@ Upgrades over legacy ``videosar/simulation.py``:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import csv
@@ -25,7 +26,8 @@ import json
 import cv2
 import numpy as np
 
-from videosar.config import MWPConfig, RadarConfig, SimulationConfig
+from videosar.config import MAPSConfig, MWPConfig, RadarConfig, SimulationConfig
+from videosar.maps import ChannelErrors, MAPSProcessor, MovingScattererComponent
 from videosar.metrics import BoxDetection
 from videosar.mwp import MicrowavePhotonicsChannel
 
@@ -128,13 +130,26 @@ class VideoSARSimulator:
         sim_cfg: SimulationConfig,
         radar_cfg: RadarConfig | None = None,
         mwp_cfg: MWPConfig | None = None,
+        maps_cfg: MAPSConfig | None = None,
     ) -> None:
         sim_cfg.validate()
         self.sim_cfg = sim_cfg
         self.radar_cfg = radar_cfg or RadarConfig()
         self.mwp_cfg = mwp_cfg or MWPConfig(enabled=False)
+        if maps_cfg is not None:
+            self.maps_cfg = maps_cfg
+        elif sim_cfg.backend == "maps_coherent":
+            self.maps_cfg = MAPSConfig(enabled=True)
+        else:
+            self.maps_cfg = MAPSConfig(enabled=False)
+        self.maps_cfg.validate()
         self.mwp_channel = MicrowavePhotonicsChannel(
             self.mwp_cfg, sample_rate_hz=self.radar_cfg.prf_hz * 128.0
+        )
+        self.maps_processor = (
+            MAPSProcessor(self.maps_cfg, self.radar_cfg)
+            if (self.maps_cfg.enabled or self.sim_cfg.backend == "maps_coherent")
+            else None
         )
 
     def _load_or_synthesize_background(self, rng: np.random.Generator) -> np.ndarray:
@@ -145,8 +160,14 @@ class VideoSARSimulator:
             img = cv2.imread(str(bg_path), cv2.IMREAD_GRAYSCALE)
             if img is None:
                 raise FileNotFoundError(f"Background SAR image not found: {bg_path}")
-            resized = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
-            base = resized.astype(np.float32) / 255.0
+            ih, iw = img.shape[:2]
+            if self.sim_cfg.crop_real_background and ih >= h and iw >= w:
+                y0 = int(rng.integers(0, ih - h + 1))
+                x0 = int(rng.integers(0, iw - w + 1))
+                patch = img[y0 : y0 + h, x0 : x0 + w]
+            else:
+                patch = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+            base = patch.astype(np.float32) / 255.0
             return np.clip(base, 0.05, 0.95)
 
         # Synthesize structured terrain: slightly darker asphalt curved road + textured clutter
@@ -321,6 +342,10 @@ class VideoSARSimulator:
         if self.sim_cfg.backend == "radarsimpy":
             return self._generate_radarsimpy_backend(sequence_id=sequence_id)
         is_coherent_pulse = self.sim_cfg.backend == "coherent_pulse"
+        is_maps_coherent = self.sim_cfg.backend == "maps_coherent" or self.maps_cfg.enabled
+        maps_proc = self.maps_processor or (
+            MAPSProcessor(self.maps_cfg, self.radar_cfg) if is_maps_coherent else None
+        )
 
         rng = np.random.default_rng(self.sim_cfg.seed if seed is None else seed)
         h, w = self.sim_cfg.height, self.sim_cfg.width
@@ -340,6 +365,13 @@ class VideoSARSimulator:
         gts: List[BoxDetection] = []
         kinematics: List[Dict[str, object]] = []
         mwp_evm_values: List[float] = []
+        maps_sharp_before: List[float] = []
+        maps_sharp_after: List[float] = []
+        maps_l1_before: List[float] = []
+        maps_l1_after: List[float] = []
+        maps_ghost_clusters: List[float] = []
+        seq_channel_errors = maps_proc.sample_channel_errors(rng) if maps_proc is not None else None
+        cal_warm_start: ChannelErrors | None = None
 
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
         speckle_shape = max(self.radar_cfg.n_looks, 1.0)
@@ -371,6 +403,8 @@ class VideoSARSimulator:
         for t_idx in range(n_frames):
             t_sec = t_idx * dt
             intensity = static_scene.copy()
+            stat_intensity = static_scene.copy() if is_maps_coherent else None
+            moving_fields: List[Tuple[np.ndarray, float, int]] = []
 
             for tgt in targets:
                 stop_window = stop_windows.get(tgt.track_id)
@@ -394,8 +428,14 @@ class VideoSARSimulator:
                 if y_pos < 8.0 or y_pos > (h - 8.0):
                     continue
 
-                theta = self._road_tangent_angle(x_pos)
-                v_inst = max(0.0, tgt.speed_mps + tgt.accel_mps2 * t_sec)
+                theta_road = self._road_tangent_angle(x_pos)
+                v_signed = tgt.speed_mps + tgt.accel_mps2 * t_sec
+                theta = (
+                    float((theta_road + np.pi + np.pi) % (2.0 * np.pi) - np.pi)
+                    if v_signed < 0.0
+                    else float(theta_road)
+                )
+                v_inst = abs(float(v_signed))
                 if motion_state == "stopped":
                     v_inst = 0.0
 
@@ -423,11 +463,15 @@ class VideoSARSimulator:
                 shadow_profile = np.exp(
                     -0.5 * ((rx / max(sx_sigma, 1.5)) ** 2 + (ry / max(sy_sigma, 1.5)) ** 2)
                 )
-                intensity *= 1.0 - (1.0 - attenuation) * shadow_profile
+                atten_factor = 1.0 - (1.0 - attenuation) * shadow_profile
+                intensity *= atten_factor
+                if stat_intensity is not None:
+                    # Shadow sits on stationary terrain scatterers (v_r = 0).
+                    stat_intensity *= atten_factor
                 shadow_masks[t_idx][shadow_profile >= 0.35] = 255
 
                 # Doppler azimuth displacement & defocusing smear of vehicle scatterer
-                v_radial = v_inst * np.sin(theta - look_rad)
+                v_radial = float(v_inst * np.sin(theta - look_rad))
                 az_shift_px = np.clip(
                     (self.radar_cfg.slant_range_m / max(self.radar_cfg.platform_speed_mps, 1.0))
                     * (v_radial / max(px_m, 0.05))
@@ -452,8 +496,12 @@ class VideoSARSimulator:
                                 + ((yy - y_pos) / max(wid_px * 0.5, 2.0)) ** 2)
                     )
                     intensity = np.clip(intensity + 0.28 * body, 0.0, 1.0)
+                    if stat_intensity is not None:
+                        stat_intensity = np.clip(stat_intensity + 0.28 * body, 0.0, 1.0)
                 else:
                     intensity = np.clip(intensity + 0.16 * smear, 0.0, 1.0)
+                    if is_maps_coherent:
+                        moving_fields.append((0.65 * smear, v_radial, tgt.track_id))
 
                 # Ground-truth shadow bounding box
                 half_w = max(0.5 * (abs(len_px * np.cos(theta)) + abs((wid_px + shadow_ext_px * 0.35) * np.sin(theta))), 4.0)
@@ -489,30 +537,147 @@ class VideoSARSimulator:
             speckle = rng.gamma(
                 shape=speckle_shape, scale=1.0 / speckle_shape, size=(h, w)
             ).astype(np.float32)
-            noisy_amp = np.sqrt(np.clip(intensity * speckle, 1e-6, 4.0))
 
-            # Optional Microwave Photonics (MWP) complex-domain degradation
-            if self.mwp_cfg.enabled:
-                if is_coherent_pulse:
-                    # Coherent azimuth pulse-history domain: MWP phase walk & MZM
-                    # distortion act BEFORE azimuth focusing (FFT -> MWP -> IFFT),
-                    # causing true PSF defocusing and clutter leakage into shadows.
-                    terrain_phase = rng.uniform(-np.pi, np.pi, size=(h, w))
-                    scene_iq = noisy_amp * np.exp(1j * terrain_phase)
-                    slow_time_echo = np.fft.fft(scene_iq, axis=-1)
-                    degraded_echo, diag = self.mwp_channel.apply(slow_time_echo, rng=rng)
-                    focused_iq = np.fft.ifft(degraded_echo, axis=-1)
-                    noisy_amp = np.abs(focused_iq).astype(np.float32)
-                else:
-                    rand_phase = rng.uniform(-np.pi, np.pi, size=(h, w))
-                    complex_img = noisy_amp * np.exp(1j * rand_phase)
-                    degraded_iq, diag = self.mwp_channel.apply(complex_img, rng=rng)
-                    noisy_amp = np.abs(degraded_iq).astype(np.float32)
-                mwp_evm_values.append(diag["evm_rms"])
+            if is_maps_coherent and maps_proc is not None:
+                stat_amp = np.sqrt(np.clip(stat_intensity * speckle, 1e-6, 4.0))
+                terrain_phase = rng.uniform(-np.pi, np.pi, size=(h, w))
+                stat_iq = stat_amp * np.exp(1j * terrain_phase)
+                mv_components = [
+                    MovingScattererComponent(
+                        iq_field=np.sqrt(np.clip(fld * speckle, 0.0, 4.0))
+                        * np.exp(1j * rng.uniform(-np.pi, np.pi, size=(h, w))),
+                        radial_velocity_mps=v_rad,
+                        track_id=tid,
+                    )
+                    for fld, v_rad, tid in moving_fields
+                ]
+                y_spec, orig_w, fwd_info = maps_proc.forward_multichannel(
+                    stat_iq,
+                    moving_components=mv_components,
+                    errors=seq_channel_errors,
+                    channel_noise_std=0.015,
+                    mwp_channel=(self.mwp_channel if self.mwp_cfg.enabled else None),
+                    rng=rng,
+                )
+                focused_iq, cal_res, g_diag = maps_proc.calibrate_and_reconstruct(
+                    y_spec,
+                    oracle_errors=seq_channel_errors,
+                    warm_start=cal_warm_start,
+                )
+                if cal_warm_start is None and self.maps_cfg.calibration_method in {"mnis", "l1"}:
+                    cal_warm_start = ChannelErrors(
+                        amplitude_gains=cal_res.estimated_gains,
+                        phase_errors_rad=cal_res.estimated_phases_rad,
+                        delay_errors_bins=cal_res.estimated_delays_bins,
+                    )
+                noisy_amp = np.abs(focused_iq[:, :orig_w]).astype(np.float32)
+                if self.mwp_cfg.enabled:
+                    mwp_evm_values.append(float(fwd_info.get("mwp_mean_evm_rms", 0.0)))
+                maps_sharp_before.append(cal_res.sharpness_before)
+                maps_sharp_after.append(cal_res.sharpness_after)
+                maps_l1_before.append(cal_res.l1_norm_before)
+                maps_l1_after.append(cal_res.l1_norm_after)
+                maps_ghost_clusters.append(float(g_diag.get("ghost_clusters_detected", 0.0)))
+            else:
+                noisy_amp = np.sqrt(np.clip(intensity * speckle, 1e-6, 4.0))
+
+                # Optional Microwave Photonics (MWP) complex-domain degradation
+                if self.mwp_cfg.enabled:
+                    if is_coherent_pulse:
+                        # Coherent azimuth pulse-history domain: MWP phase walk & MZM
+                        # distortion act BEFORE azimuth focusing (FFT -> MWP -> IFFT),
+                        # causing true PSF defocusing and clutter leakage into shadows.
+                        terrain_phase = rng.uniform(-np.pi, np.pi, size=(h, w))
+                        scene_iq = noisy_amp * np.exp(1j * terrain_phase)
+                        slow_time_echo = np.fft.fft(scene_iq, axis=-1)
+                        degraded_echo, diag = self.mwp_channel.apply(slow_time_echo, rng=rng)
+                        focused_iq = np.fft.ifft(degraded_echo, axis=-1)
+                        noisy_amp = np.abs(focused_iq).astype(np.float32)
+                    else:
+                        rand_phase = rng.uniform(-np.pi, np.pi, size=(h, w))
+                        complex_img = noisy_amp * np.exp(1j * rand_phase)
+                        degraded_iq, diag = self.mwp_channel.apply(complex_img, rng=rng)
+                        noisy_amp = np.abs(degraded_iq).astype(np.float32)
+                    mwp_evm_values.append(diag["evm_rms"])
 
             # Normalize to [0, 1] SAR display dynamic range
             frame_norm = np.clip(noisy_amp / 1.35, 0.0, 1.0).astype(np.float32)
             frames[t_idx] = frame_norm
+
+        rot_step = float(getattr(self.sim_cfg, "rotation_deg_per_frame", 0.0))
+        if abs(rot_step) > 1e-6:
+            cx_img, cy_img = 0.5 * float(w), 0.5 * float(h)
+            rot_gts: List[BoxDetection] = []
+            gts_by_fid: Dict[int, List[BoxDetection]] = {}
+            for g in gts:
+                gts_by_fid.setdefault(g.frame_id, []).append(g)
+            kin_by_fid: Dict[int, List[Dict[str, object]]] = {}
+            for row in kinematics:
+                kin_by_fid.setdefault(int(row["frame_id"]), []).append(row)
+            for t_idx in range(n_frames):
+                ang = float(t_idx) * rot_step
+                mat = cv2.getRotationMatrix2D((cx_img, cy_img), ang, 1.0)
+                frames[t_idx] = cv2.warpAffine(
+                    frames[t_idx], mat, (w, h),
+                    flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101,
+                )
+                shadow_masks[t_idx] = cv2.warpAffine(
+                    shadow_masks[t_idx], mat, (w, h),
+                    flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+                )
+                for row in kin_by_fid.get(t_idx + 1, ()):
+                    pt = mat @ np.array([float(row["x_px"]), float(row["y_px"]), 1.0], dtype=np.float64)
+                    row["x_px"] = float(pt[0])
+                    row["y_px"] = float(pt[1])
+                for g in gts_by_fid.get(t_idx + 1, ()):
+                    corners = np.array(
+                        [[g.x1, g.y1, 1.0], [g.x2, g.y1, 1.0], [g.x2, g.y2, 1.0], [g.x1, g.y2, 1.0]],
+                        dtype=np.float64,
+                    )
+                    warped = corners @ mat.T
+                    nx1 = float(np.clip(warped[:, 0].min(), 0.0, w - 1.0))
+                    ny1 = float(np.clip(warped[:, 1].min(), 0.0, h - 1.0))
+                    nx2 = float(np.clip(warped[:, 0].max(), nx1 + 1.0, float(w)))
+                    ny2 = float(np.clip(warped[:, 1].max(), ny1 + 1.0, float(h)))
+                    if nx2 - nx1 >= 2.0 and ny2 - ny1 >= 2.0:
+                        rot_gts.append(
+                            BoxDetection(
+                                frame_id=g.frame_id, x1=nx1, y1=ny1, x2=nx2, y2=ny2,
+                                score=g.score, class_id=g.class_id, track_id=g.track_id,
+                            )
+                        )
+            gts = rot_gts
+
+        meta_out: Dict[str, object] = {
+            "backend": self.sim_cfg.backend,
+            "resolution": f"{h}x{w}",
+            "num_frames": n_frames,
+            "num_targets_spawned": len(targets),
+            "num_static_distractors": len(distractors),
+            "rotation_deg_per_frame": rot_step,
+            "mwp_enabled": self.mwp_cfg.enabled,
+            "mwp_mean_evm_rms": float(np.mean(mwp_evm_values)) if mwp_evm_values else 0.0,
+            "seed": self.sim_cfg.seed if seed is None else seed,
+            "enable_stop_and_go": self.sim_cfg.enable_stop_and_go,
+            "stop_windows": {str(k): list(v) for k, v in stop_windows.items()},
+        }
+        if is_maps_coherent and maps_proc is not None:
+            sys_m = maps_proc.compute_system_metrics(n_sub=int(math.ceil(w / self.maps_cfg.num_channels)))
+            meta_out["maps"] = {
+                "num_channels": self.maps_cfg.num_channels,
+                "prf_per_channel_hz": self.maps_cfg.prf_per_channel_hz,
+                "nonuniformity_ratio": self.maps_cfg.nonuniformity_ratio,
+                "calibration_method": self.maps_cfg.calibration_method,
+                "ghost_suppression": self.maps_cfg.ghost_suppression,
+                "condition_number_mean": sys_m["condition_number_mean"],
+                "snr_loss_db": sys_m["snr_loss_db"],
+                "nominal_aasr_db": sys_m["aasr_db"],
+                "sharpness_before_mean": float(np.mean(maps_sharp_before)) if maps_sharp_before else 0.0,
+                "sharpness_after_mean": float(np.mean(maps_sharp_after)) if maps_sharp_after else 0.0,
+                "l1_before_mean": float(np.mean(maps_l1_before)) if maps_l1_before else 0.0,
+                "l1_after_mean": float(np.mean(maps_l1_after)) if maps_l1_after else 0.0,
+                "ghost_clusters_total": float(np.sum(maps_ghost_clusters)),
+            }
 
         return SimulatedSequence(
             sequence_id=sequence_id,
@@ -522,16 +687,5 @@ class VideoSARSimulator:
             shadow_masks=shadow_masks,
             static_distractor_mask=static_mask,
             kinematics=kinematics,
-            metadata={
-                "backend": self.sim_cfg.backend,
-                "resolution": f"{h}x{w}",
-                "num_frames": n_frames,
-                "num_targets_spawned": len(targets),
-                "num_static_distractors": len(distractors),
-                "mwp_enabled": self.mwp_cfg.enabled,
-                "mwp_mean_evm_rms": float(np.mean(mwp_evm_values)) if mwp_evm_values else 0.0,
-                "seed": self.sim_cfg.seed if seed is None else seed,
-                "enable_stop_and_go": self.sim_cfg.enable_stop_and_go,
-                "stop_windows": {str(k): list(v) for k, v in stop_windows.items()},
-            },
+            metadata=meta_out,
         )

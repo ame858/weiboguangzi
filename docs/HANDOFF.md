@@ -1,9 +1,9 @@
 # 项目交接文档 — Video-SAR 动目标检测与跟踪
 
-> 更新时间：2026-11-26 14:45 GMT+8
+> 更新时间：2026-11-28 01:10 GMT+8
 > 适用对象：接手本项目的协作者或 Agent
 > 仓库：`https://github.com/ame858/weiboguangzi.git`
-> 当前分支：`fix/snl-alignment-p0`（在 Phase 0 `cdb0e42` 基础上完成 Phase 1–3 全流程落地）
+> 当前分支：`fix/snl-alignment-p0`（完成 Phase 0–3 + P2 MAPS 多孔径 + SNL `radar_center_causal` 因果仿射多路融合）
 
 ---
 
@@ -64,6 +64,20 @@
 | `mwp_mid_250hz` | 250 | 0.9937 | 0.2491 | 0.0402 / 0.0612 | **0.1243 / 0.1052** |
 | `mwp_high_1khz` | 1000 | 1.2938 | 0.2234 | 0.0017 / 0.0029 | **0.0547 / 0.0535** |
 | `mwp_severe_20khz` | 20000 | 1.3988 | 0.0748 | 0.0000 / 0.0000 | 0.0003 / 0.0019 |
+
+### 5. SNL Eubank Gate 因果仿射对齐与多路融合优化（`radar_center_causal` & `radar_center_tbd`）
+- 诊断并缓解了 SNL 旋转视场（`1–600` 累计旋转 `+65.55°`）、中后段对比度衰减（`-35%`）与横向快速运动问题（详见 [deliverables/snl-center-v2/REPORT.md](../deliverables/snl-center-v2/REPORT.md)）。
+- 新增 `videosar/center_causal.py`（`CausalAffineStack` LK-RANSAC 相似变换配准 + `STRIDE=1 tiny_wide RadarCenterNet` + `YOLO11s-P2 Affine / Signed-Dipole` 单帧 WBF 融合），在冻结 `val 521–600` 将 `mAP@0.5` 从 `0.0220` 升至 **`0.0502–0.0565`**（`F1=0.1723`, `mAP@0.3=0.2342–0.2700`）。
+- 严格盲测 `617–899`（283 帧 / 1415 GT，`threshold=0.07`）达到 **`mAP@0.5=0.0109`**（对比 `spd_unet_p3` `0.0066` 提升 `+65.2%`）、**`mAP@0.3=0.1571`**（`+26.5%`）、**`F1@0.5=0.0841`**、`FA/帧=7.80`。
+- **因果仿射 Track-Before-Detect 与运动一致性重打分升级（`radar_center_tbd`，详见 [deliverables/snl-center-tbd/REPORT.md](../deliverables/snl-center-tbd/REPORT.md)）**：不重训权重，暴露 `CausalAffineStack.last_step_matrix`，新增 `CausalAffineTBDTracker`（仿射稳像 Kalman 状态传播、低分候选入池、物理阴影残差与运动一致性二次重打分、连续热图 1 帧滑行探测、边框平滑与 `vel_lead=0.50` 滞后补偿）：
+  - `val 521–600`：`mAP@0.5` `0.0513 → 0.0804`，`mAP@0.3` `0.2403 → 0.3462`，`F1@0.5` `0.1631 → 0.1836`，`R@1FA` `0.0426 → 0.0639`；
+  - 冻结盲测 `617–899`（`outputs/eval_snl_center_tbd/metrics.json`）：**`mAP@0.5 = 0.0193`**（再升 **`+78.0%`**）、**`mAP@0.3 = 0.1885`**（**`+20.0%`**）、**`F1@0.5 = 0.1265`**（**`+50.4%`**）、**`FA/帧 = 6.25`**（降 **`19.9%`**）、`Recall@5FA = 0.1343`（`+52.0%`）。仍受跨旋转角度外推与极弱对比度极限制约，尚未达到 `0.30+` 工业交付水平。
+
+### 6. 统一可插拔 TBD 跨场景验证与圆周旋转 Sim-to-Real 闭环（详见 [deliverables/unified-tbd-sim2real/REPORT.md](../deliverables/unified-tbd-sim2real/REPORT.md)）
+- 在 `videosar/detectors.py` 新增通用包装器 `CausalAffineTBDWrapper`（默认 `vel_lead=0.0`，注册 `"spd_unet_tbd"` 与 `"yolo11_p2_tbd"`），将同一套因果仿射稳像 TBD 层接入外部 SAR、相干脉冲 MWP 与 MAPS 消融：
+  - **外部 VSDFormer + ICEYE**：`spd_unet_tbd` 在全部 5 景弱阴影注入的 `mAP@0.3` 全面超越 `spd_unet_causal`（`0.3476–0.5281` vs `0.3019–0.4224`）；`yolo11_p2_tbd` 将强海杂波空场虚警（`vsd_noisy_australia`）从 `87.25` 压降至 **`11.72` FA/帧**（`-86.6%`）、`iceye_6mc5kr` 从 `31.56` 降至 **`8.84` FA/帧**（`-72.0%`）。
+  - **MWP 与 MAPS 全线增益**：`spd_unet_tbd` 在 MWP 5 档线宽与 MAPS 6 组消融的 `mAP@0.5 / mAP@0.3` 均一致优于 `spd_unet_causal`（`maps_mnis_cal_noghost`: `0.6064/0.6862 → 0.6305/0.7108`）。
+- **圆周旋转 Sim-to-Real 零样本迁移突破**：在 `VideoSARSimulator` 新增 `rotation_deg_per_frame` 与 `crop_real_background`，仅用零 SNL 标注合成序列训练（`scripts/train_sim2real_circular.py`），在冻结盲测 `617–899` 将历史 `synth_only` `0.0000 / 0.0000` 突破至 **`mAP@0.5 = 0.0016`、`mAP@0.3 = 0.0606`**（`val 521–600` 达 `0.0019 / 0.1098`）。
 
 ---
 

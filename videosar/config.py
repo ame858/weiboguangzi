@@ -54,10 +54,41 @@ class MWPConfig:
 
 
 @dataclass
+class MAPSConfig:
+    """Ka-band Multi-Aperture / Azimuth Multi-Channel SAR (MAPS) configuration."""
+
+    enabled: bool = False
+    num_channels: int = 3                    # Number of azimuth receive apertures M
+    channel_spacing_m: float = 0.25          # Nominal physical Rx aperture spacing (m)
+    prf_per_channel_hz: float = 350.0        # Sub-Nyquist single-channel PRF (Hz)
+    nonuniformity_ratio: float = 0.22        # Non-uniform spatial sampling offset ratio (0=uniform)
+    reg_gamma: float = 1.0e-3                # DoA / MMSE SNR-vs-AASR tradeoff regularization
+    amplitude_error_std: float = 0.08        # Channel gain mismatch std (relative)
+    phase_error_std_rad: float = 0.75        # Inter-channel phase mismatch std (rad)
+    delay_error_std_bins: float = 0.35       # Range time-delay mismatch std (range bins)
+    calibration_method: Literal["none", "oracle", "mnis", "l1"] = "mnis"
+    ghost_suppression: bool = True           # Suppress moving-target M-1 azimuth ghosts
+    ghost_threshold_sigma: float = 2.6       # Excess amplitude threshold above clutter MAD
+
+    def validate(self) -> None:
+        if self.num_channels < 2:
+            raise ValueError(f"MAPS num_channels must be >= 2, got {self.num_channels}.")
+        if self.prf_per_channel_hz <= 0.0:
+            raise ValueError("prf_per_channel_hz must be positive.")
+        if abs(self.nonuniformity_ratio) >= 0.45:
+            raise ValueError(
+                f"nonuniformity_ratio ({self.nonuniformity_ratio}) magnitude must stay < 0.45 "
+                "to prevent co-located phase centers."
+            )
+        if self.reg_gamma < 0.0:
+            raise ValueError("reg_gamma must be non-negative.")
+
+
+@dataclass
 class SimulationConfig:
     """High-fidelity Video-SAR simulation & real-background shadow injection config."""
 
-    backend: Literal["real_bg_injection", "coherent_pulse", "radarsimpy"] = "real_bg_injection"
+    backend: Literal["real_bg_injection", "coherent_pulse", "maps_coherent", "radarsimpy"] = "real_bg_injection"
     height: int = 256                        # Minimum 256 (replaces legacy 96x64)
     width: int = 256                         # Minimum 256 (replaces legacy 96x64)
     num_frames: int = 32
@@ -74,6 +105,8 @@ class SimulationConfig:
     target_scale_preset: Literal["default", "snl_small"] = "default"
     # "default" keeps legacy vehicle-scale targets; "snl_small" shrinks injected
     # shadows to the real SNL vehicle footprint (6-16 x 10-24 px, area 80-280 px).
+    rotation_deg_per_frame: float = 0.0      # Optional circular Video-SAR platform rotation
+    crop_real_background: bool = False       # Preserve native pixel scale via random crop vs resize
     seed: int = 42
     background_image_path: Optional[str] = None
 
@@ -140,6 +173,7 @@ class VideoSARConfig:
     output_dir: str = "outputs/experiments"
     radar: RadarConfig = field(default_factory=RadarConfig)
     mwp: MWPConfig = field(default_factory=MWPConfig)
+    maps: MAPSConfig = field(default_factory=MAPSConfig)
     simulation: SimulationConfig = field(default_factory=SimulationConfig)
     dataset: DatasetConfig = field(default_factory=DatasetConfig)
     evaluation: EvalConfig = field(default_factory=EvalConfig)
@@ -147,6 +181,7 @@ class VideoSARConfig:
     def validate(self) -> None:
         self.simulation.validate()
         self.dataset.validate()
+        self.maps.validate()
         if self.evaluation.allow_mixed_synthetic_real:
             raise ValueError(
                 "Mixing synthetic and real splits in a single evaluation metric is "
@@ -180,6 +215,7 @@ class VideoSARConfig:
             output_dir=raw.get("output_dir", "outputs/experiments"),
             radar=RadarConfig(**raw.get("radar", {})),
             mwp=MWPConfig(**raw.get("mwp", {})),
+            maps=MAPSConfig(**raw.get("maps", {})),
             simulation=SimulationConfig(**raw.get("simulation", {})),
             dataset=DatasetConfig(**raw.get("dataset", {})),
             evaluation=EvalConfig(**raw.get("evaluation", {})),

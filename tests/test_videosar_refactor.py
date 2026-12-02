@@ -13,6 +13,7 @@ import numpy as np
 
 from videosar.config import (
     DatasetConfig,
+    MAPSConfig,
     MWPConfig,
     RadarConfig,
     SimulationConfig,
@@ -20,6 +21,7 @@ from videosar.config import (
 )
 from videosar.data import verify_no_sequence_leakage
 from videosar.detectors import (
+    CausalTrackConfirmFilter,
     compute_causal_registered_rgb,
     get_detector,
     list_detectors,
@@ -35,17 +37,30 @@ from videosar.metrics import (
     evaluate_mot,
     evaluate_pixel_mask_metrics,
     evaluate_kinematics_error,
+    fit_local_polynomial_kinematics,
 )
 from videosar.mwp import MicrowavePhotonicsChannel
+from videosar.maps import ChannelErrors, MAPSProcessor, analyze_point_target_maps
 from videosar.proposal_data import (
     LegacyProposalDataRemovedError,
     load_proposal_dataset,
 )
 from videosar.simulation import VideoSARSimulator
+from videosar.spd_seg import (
+    build_spd_shadow_model,
+    decode_spd_outputs,
+    extract_causal_multiscale_features,
+    make_box_supervision_targets,
+    make_gaussian_center_targets,
+    spd_loss,
+)
 from videosar.tracker import (
     ByteTrackLite,
+    SOTrackTracker,
     detect_moving_shadows_baseline,
+    detect_multi_interval_shadows_baseline,
     detect_low_intensity_threshold_baseline,
+    interpolate_track_gaps,
 )
 
 
@@ -217,6 +232,16 @@ class TestVideoSARRefactor(unittest.TestCase):
         self.assertGreater(len(seq_clean.ground_truths), 0)
         self.assertEqual(len(seq_clean.static_distractors), sim_cfg.num_static_distractors)
 
+        # Test circular SAR rotation simulator option preserves finite frames and rotated GT
+        rot_cfg = SimulationConfig(
+            height=256, width=256, num_frames=8, min_targets=2, max_targets=3,
+            rotation_deg_per_frame=0.5, seed=321,
+        )
+        seq_rot = VideoSARSimulator(rot_cfg, RadarConfig(), MWPConfig(enabled=False)).generate_sequence("sim_rot", seed=321)
+        self.assertEqual(seq_rot.frames.shape, (8, 256, 256))
+        self.assertGreater(len(seq_rot.ground_truths), 0)
+        self.assertAlmostEqual(float(seq_rot.metadata["rotation_deg_per_frame"]), 0.5)
+
         # Verify MWP channel measurably perturbs complex echoes & is reproducible
         mwp = MicrowavePhotonicsChannel(MWPConfig(enabled=True))
         iq = np.exp(1j * np.linspace(0, 8 * np.pi, 512))
@@ -310,7 +335,15 @@ class TestDetectorRegistry(unittest.TestCase):
 
     def test_registry_lists_baseline_and_rejects_unknown(self) -> None:
         self.assertIn("baseline", list_detectors())
+        self.assertIn("multi_interval_baseline", list_detectors())
         self.assertIn("yolo11_p2_registered", list_detectors())
+        self.assertIn("yolo11_p2_tracked", list_detectors())
+        self.assertIn("unet_temporal_causal", list_detectors())
+        self.assertIn("spd_unet_causal", list_detectors())
+        self.assertIn("radar_center_causal", list_detectors())
+        self.assertIn("radar_center_tbd", list_detectors())
+        self.assertIn("spd_unet_tbd", list_detectors())
+        self.assertIn("yolo11_p2_tbd", list_detectors())
         detector = get_detector("baseline")
         self.assertEqual(detector.name, "baseline")
         with self.assertRaises(ValueError):
@@ -319,12 +352,28 @@ class TestDetectorRegistry(unittest.TestCase):
     def test_registered_features_and_nms_are_strictly_causal(self) -> None:
         rng = np.random.default_rng(77)
         frames_a = rng.integers(30, 180, size=(12, 64, 64), dtype=np.uint8)
+        frames_a[1, 20:30, 20:30] = 5  # dark shadow appearing on frame 1 (cold-start test)
         frames_b = frames_a.copy()
         frames_b[8:] = 250
 
         feat_a = compute_causal_registered_rgb(frames_a, profile="registered")
         feat_b = compute_causal_registered_rgb(frames_b, profile="registered")
         np.testing.assert_array_equal(feat_a[:8], feat_b[:8])
+        # Cold-start: frame 1 must already emit causal motion signal before lag=6
+        self.assertGreater(int(feat_a[1, 20:30, 20:30, 1].max()), 0)
+
+        # Track confirmation filter rejects stationary weak clutter and keeps moving targets
+        tf = CausalTrackConfirmFilter(high_conf=0.35, low_conf=0.20, min_hits=2, min_disp_px=2.0, max_dist_px=12.0)
+        static_det = [BoxDetection(1, 10, 10, 18, 20, 0.25, 0, -1)]
+        moving_seq = [
+            [BoxDetection(1, 40, 40, 48, 50, 0.25, 0, -1), static_det[0]],
+            [BoxDetection(2, 44, 40, 52, 50, 0.25, 0, -1), BoxDetection(2, 10, 10, 18, 20, 0.25, 0, -1)],
+        ]
+        out1 = tf.update(1, moving_seq[0])
+        out2 = tf.update(2, moving_seq[1])
+        self.assertEqual(len(out1), 0)  # weak detections wait for confirmation
+        self.assertEqual(len(out2), 1)  # stationary weak box rejected; moving box confirmed
+        self.assertAlmostEqual(out2[0].x1, 44.0)
 
         boxes = [
             BoxDetection(frame_id=1, x1=10, y1=10, x2=20, y2=20, score=0.9),
@@ -508,6 +557,324 @@ class TestDetectorRegistry(unittest.TestCase):
             return float((seq.frames[bg].mean() - seq.frames[fg].mean()) / max(float(seq.frames[bg].mean()), 1e-6))
 
         self.assertGreater(_contrast(ideal), _contrast(severe))
+
+    def test_p1_spd_unet_causality_sotrack_and_poly_kinematics(self) -> None:
+        import torch
+
+        rng = np.random.default_rng(105)
+        frames_a = rng.integers(60, 170, size=(12, 64, 64), dtype=np.uint8)
+        frames_a[3, 20:28, 22:30] = 10
+        frames_b = frames_a.copy()
+        frames_b[8:] = 240
+
+        fa = extract_causal_multiscale_features(frames_a, register=True)
+        fb = extract_causal_multiscale_features(frames_b, register=True)
+        np.testing.assert_array_equal(fa[:8], fb[:8])
+
+        mi_a = get_detector("multi_interval_baseline").predict_sequence(frames_a)
+        mi_b = get_detector("multi_interval_baseline").predict_sequence(frames_b)
+        self.assertEqual(len(mi_a[:8]), len(mi_b[:8]))
+        for da, db in zip(mi_a[:8], mi_b[:8]):
+            self.assertEqual([(x.x1, x.y1, x.x2, x.y2) for x in da], [(x.x1, x.y1, x.x2, x.y2) for x in db])
+
+        model = build_spd_shadow_model(in_channels=8, base_ch=16, center_head=True)
+        x_t = torch.from_numpy(fa[:4])
+        y_t = torch.zeros((4, 64, 64), dtype=torch.float32)
+        y_t[3, 20:28, 22:30] = 1.0
+        c_t = torch.from_numpy(make_gaussian_center_targets(y_t.numpy()))
+        out = model(x_t)
+        self.assertEqual(tuple(out.shape), (4, 2, 64, 64))
+        loss = spd_loss(out, y_t, c_t)
+        self.assertTrue(math.isfinite(float(loss.detach())))
+
+        # Adjacent target peak splitting + probability-weighted centroids
+        mp = np.zeros((1, 64, 64), dtype=np.float32)
+        cp = np.zeros((1, 64, 64), dtype=np.float32)
+        mp[0, 20:28, 16:36] = 0.85
+        cp[0, 24, 20] = 0.90
+        cp[0, 24, 32] = 0.92
+        boxes, _ = decode_spd_outputs(mp, cp, mask_thresh=0.5, center_thresh=0.4, min_area=6)
+        self.assertEqual(len(boxes[0]), 2)
+        self.assertIsNotNone(boxes[0][0].cx)
+
+        # Curved track + SOTrackTracker + gap fill + polynomial kinematics accuracy
+        tr = SOTrackTracker(high_thresh=0.5, low_thresh=0.2, min_hits=2, min_disp_px=0.5)
+        gt_kin = []
+        raw_tr = []
+        for f in range(1, 15):
+            t_s = (f - 1) * 0.2
+            x_true = 20.0 + 12.0 * t_s
+            y_true = 30.0 + 3.0 * (t_s ** 2)
+            vx_true = 12.0 * 0.25
+            vy_true = 6.0 * t_s * 0.25
+            gt_kin.append({
+                "frame_id": f,
+                "track_id": 1,
+                "x_px": x_true,
+                "y_px": y_true,
+                "v_mps": float(np.hypot(vx_true, vy_true)),
+                "theta_rad": float(np.arctan2(vy_true, vx_true)),
+            })
+            if f == 7:
+                raw_tr.extend(tr.update(f, []))  # inject 1-frame flicker gap
+            else:
+                raw_tr.extend(
+                    tr.update(
+                        f,
+                        [BoxDetection(f, x_true - 4, y_true - 4, x_true + 4, y_true + 4, 0.85, 0, -1, x_true, y_true)],
+                    )
+                )
+        filled = interpolate_track_gaps(raw_tr, max_gap=2)
+        self.assertGreater(len(filled), len(raw_tr))
+        kin_res = evaluate_kinematics_error(filled, gt_kin, pixel_spacing_m=0.25, frame_rate_hz=5.0, method="poly2")
+        self.assertLess(kin_res["speed_mae_mps"], 0.35)
+        self.assertLess(kin_res["heading_mae_deg"], 10.0)
+
+        px_res = evaluate_pixel_mask_metrics(np.zeros((2, 16, 16), dtype=np.uint8), np.zeros((2, 16, 16), dtype=np.uint8))
+        self.assertEqual(px_res["ber"], 0.0)
+
+    def test_maps_system_matrix_snr_aasr_tradeoff(self) -> None:
+        rad = RadarConfig()
+        p_unif = MAPSProcessor(MAPSConfig(enabled=True, nonuniformity_ratio=0.0, reg_gamma=1e-6), rad)
+        m_unif = p_unif.compute_system_metrics(n_sub=86)
+        self.assertAlmostEqual(m_unif["condition_number_mean"], 1.0, places=3)
+        self.assertAlmostEqual(m_unif["snr_loss_db"], 0.0, places=2)
+        self.assertLess(m_unif["aasr_db"], -100.0)
+
+        p_nu_low = MAPSProcessor(MAPSConfig(enabled=True, nonuniformity_ratio=0.25, reg_gamma=1e-5), rad)
+        p_nu_reg = MAPSProcessor(MAPSConfig(enabled=True, nonuniformity_ratio=0.25, reg_gamma=0.1), rad)
+        m_low = p_nu_low.compute_system_metrics(n_sub=86)
+        m_reg = p_nu_reg.compute_system_metrics(n_sub=86)
+        self.assertGreater(m_low["condition_number_mean"], 1.3)
+        self.assertGreater(m_low["snr_loss_db"], 0.2)
+        # Regularization reduces noise amplification (lower snr_loss) at the cost of higher AASR
+        self.assertLess(m_reg["snr_scaling_factor"], m_low["snr_scaling_factor"])
+        self.assertGreater(m_reg["aasr_db"], m_low["aasr_db"])
+
+        # Non-zero moving-target radial velocity induces large ambiguity leakage
+        m_mov = p_nu_low.compute_system_metrics(n_sub=86, radial_velocity_mps=1.2)
+        self.assertGreater(m_mov["aasr_db"], -20.0)
+
+        with self.assertRaises(ValueError):
+            MAPSConfig(enabled=True, nonuniformity_ratio=0.48).validate()
+
+    def test_maps_blind_calibration_mnis_and_l1(self) -> None:
+        rad = RadarConfig()
+        cfg = MAPSConfig(enabled=True, nonuniformity_ratio=0.22, reg_gamma=1e-4)
+        errs = ChannelErrors(
+            amplitude_gains=np.array([1.0, 1.12, 0.89]),
+            phase_errors_rad=np.array([0.0, 1.15, -0.82]),
+            delay_errors_bins=np.array([0.0, 0.48, -0.35]),
+        )
+        uncal = analyze_point_target_maps(cfg, rad, channel_errors=errs, calibration_method="none", noise_std=1e-3)
+        for method in ("mnis", "l1"):
+            cal = analyze_point_target_maps(cfg, rad, channel_errors=errs, calibration_method=method, noise_std=1e-3)
+            self.assertEqual(cal["peak_idx"], cal["target_idx"])
+            self.assertLess(cal["phase_rmse_rad"], 0.05)
+            self.assertLess(cal["delay_rmse_bins"], 0.08)
+            self.assertLess(cal["gain_mae"], 0.03)
+            self.assertLess(cal["pslr_db"], uncal["pslr_db"] - 20.0)
+
+    def test_maps_moving_target_ghost_suppression_and_simulator_backend(self) -> None:
+        rad = RadarConfig()
+        cfg = MAPSConfig(enabled=True, nonuniformity_ratio=0.22, reg_gamma=1e-4)
+        no_sg = analyze_point_target_maps(
+            cfg, rad, radial_velocity_mps=1.2, calibration_method="oracle", suppress_ghosts=False, noise_std=1e-3
+        )
+        with_sg = analyze_point_target_maps(
+            cfg, rad, radial_velocity_mps=1.2, calibration_method="oracle", suppress_ghosts=True, noise_std=1e-3
+        )
+        self.assertEqual(with_sg["peak_idx"], with_sg["target_idx"])
+        self.assertGreater(with_sg["ghost_clusters_detected"], 0.0)
+        self.assertLess(with_sg["max_ghost_ratio_db"], no_sg["max_ghost_ratio_db"] - 12.0)
+
+        sim_cfg = SimulationConfig(backend="maps_coherent", height=256, width=256, num_frames=4, seed=21)
+        mwp_cfg = MWPConfig(enabled=True, laser_linewidth_hz=1000.0, mzm_modulation_index=0.5, optical_power_mw=5.0)
+        maps_cfg = MAPSConfig(enabled=True, calibration_method="mnis", ghost_suppression=True)
+        seq = VideoSARSimulator(sim_cfg, rad, mwp_cfg, maps_cfg).generate_sequence("test_maps_mwp", seed=21)
+        self.assertEqual(seq.frames.shape, (4, 256, 256))
+        self.assertGreater(int(np.sum(seq.shadow_masks > 0)), 0)
+        self.assertGreater(seq.metadata["mwp_mean_evm_rms"], 0.0)
+        self.assertIn("maps", seq.metadata)
+        self.assertEqual(seq.metadata["maps"]["num_channels"], 3)
+        self.assertTrue(math.isfinite(float(seq.metadata["maps"]["snr_loss_db"])))
+
+    def test_load_v2_sequence_bundle_remaps_gt_on_tail_slice(self) -> None:
+        from scripts.detect_v2_sequence import load_v2_sequence_bundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "seq_snl_like"
+            (root / "frames").mkdir(parents=True)
+            (root / "masks").mkdir(parents=True)
+            (root / "gt").mkdir(parents=True)
+            for fid in range(1, 11):
+                img = np.zeros((32, 32), dtype=np.uint8)
+                cv2.imwrite(str(root / "frames" / f"frame_{fid:04d}.png"), img)
+                msk = np.zeros((32, 32), dtype=np.uint8)
+                msk[fid : fid + 4, 10:14] = 255
+                cv2.imwrite(str(root / "masks" / f"mask_{fid:04d}.png"), msk)
+            # Write GT only for frames 7..10 (tail slice) with distinct coordinates
+            lines = [f"{fid},1,{10 + fid},20,6,6,1,1,1.0" for fid in range(7, 11)]
+            (root / "gt" / "gt.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            frames, masks, gts, start_idx = load_v2_sequence_bundle(root, max_frames=4, return_start_offset=True)
+            self.assertEqual(start_idx, 6)
+            self.assertEqual(frames.shape, (4, 32, 32))
+            self.assertEqual([g.frame_id for g in gts], [1, 2, 3, 4])
+            # Frame 1 of tail slice corresponds to original frame 7 (x1 = 17)
+            self.assertAlmostEqual(gts[0].x1, 17.0)
+            self.assertTrue(bool(np.any(masks[0, 7:11, 10:14])))
+
+    def test_spd_6ch_offset_diou_and_per_box_supervision(self) -> None:
+        import torch
+
+        # Adjacent small vertical SNL-like boxes should remain two distinct peaks (no merge)
+        boxes = [[
+            BoxDetection(1, 10.3, 20.4, 17.7, 36.6, 1.0, 0, 1),
+            BoxDetection(1, 18.2, 21.1, 25.4, 37.3, 1.0, 0, 2),
+        ]]
+        masks, centers, wh_maps, off_maps = make_box_supervision_targets((64, 64), boxes)
+        model = build_spd_shadow_model(in_channels=8, base_ch=16, center_head=True, box_wh_head=True, offset_head=True)
+        x = torch.randn(1, 8, 64, 64)
+        out = model(x)
+        self.assertEqual(tuple(out.shape), (1, 6, 64, 64))
+        loss = spd_loss(
+            out,
+            torch.from_numpy(masks),
+            torch.from_numpy(centers),
+            torch.from_numpy(wh_maps),
+            torch.from_numpy(off_maps),
+        )
+        self.assertTrue(math.isfinite(float(loss.detach())))
+
+        decoded, _ = decode_spd_outputs(
+            np.clip(masks, 0.1, 0.9),
+            centers,
+            box_wh=wh_maps,
+            box_offsets=off_maps,
+            mask_thresh=0.4,
+            center_thresh=0.5,
+        )
+        self.assertEqual(len(decoded[0]), 2)
+        np.testing.assert_allclose(decoded[0][0].as_xyxy(), [10.3, 20.4, 17.7, 36.6], atol=0.1)
+
+    def test_radar_center_causal_architecture_and_causality(self) -> None:
+        import torch
+        from videosar.center_causal import (
+            RadarCenterCausalDetector,
+            RadarCenterNet,
+            _wbf_single_frame,
+            affine_stack_to_rgb,
+            center_detection_loss,
+            decode_center_map,
+            extract_causal_affine_stack,
+            save_center_checkpoint,
+        )
+
+        rng = np.random.default_rng(2026)
+        frames_a = rng.integers(50, 180, size=(10, 64, 64), dtype=np.uint8)
+        frames_a[4, 20:36, 24:32] = 5
+        frames_b = frames_a.copy()
+        frames_b[7:] = 240
+
+        sa = extract_causal_affine_stack(frames_a, use_affine=True)
+        sb = extract_causal_affine_stack(frames_b, use_affine=True)
+        self.assertEqual(sa.shape, (10, 7, 64, 64))
+        np.testing.assert_array_equal(sa[:7], sb[:7])
+
+        rgb_rect = affine_stack_to_rgb(sa[4], signed=False)
+        rgb_sig = affine_stack_to_rgb(sa[4], signed=True)
+        self.assertEqual(rgb_rect.shape, (64, 64, 3))
+        self.assertEqual(rgb_sig.dtype, np.uint8)
+
+        for stride in (1, 2):
+            net = RadarCenterNet(backbone="tiny_wide", pretrained_backbone=False, out_stride=stride)
+            x = torch.from_numpy(sa[:2])
+            out = net(x)
+            self.assertEqual(tuple(out.shape), (2, 6, 64 // stride, 64 // stride))
+            boxes_list = [np.empty((0, 4), dtype=np.float32), np.array([[24.0, 20.0, 32.0, 36.0]], dtype=np.float32)]
+            loss = center_detection_loss(net, out, boxes_list, nwd_scale=6.0)
+            self.assertTrue(math.isfinite(float(loss.detach())))
+            boxes_dec, scores_dec = decode_center_map(net, out[0].detach(), 64, 64, score_thresh=0.0)
+            self.assertEqual(boxes_dec.ndim, 2)
+            self.assertEqual(len(boxes_dec), len(scores_dec))
+
+        # Test WBF + standalone checkpoint causal predict_sequence invariance
+        b1 = np.array([[10.0, 10.0, 18.0, 26.0]], dtype=np.float32)
+        s1 = np.array([0.8], dtype=np.float32)
+        b2 = np.array([[11.0, 11.0, 19.0, 27.0]], dtype=np.float32)
+        s2 = np.array([0.6], dtype=np.float32)
+        bf, sf = _wbf_single_frame([(b1, s1), (b2, s2)], [1.0, 0.5])
+        self.assertEqual(len(bf), 1)
+        self.assertGreater(float(sf[0]), 0.6)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            model = RadarCenterNet(backbone="tiny_wide", pretrained_backbone=False, out_stride=1)
+            meta_p = tmp_dir / "test_rc.json"
+            save_center_checkpoint(
+                model,
+                tmp_dir / "test_rc.pt",
+                meta_p,
+                {
+                    "architecture": "radar_center_causal",
+                    "backbone": "tiny_wide",
+                    "out_stride": 1,
+                    "threshold": 0.15,
+                    "low_threshold": 0.15,
+                    "track_support": 0,
+                    "contrast_gain": 0.0,
+                },
+            )
+            det = RadarCenterCausalDetector(checkpoint_path=meta_p, device="cpu")
+            pa = det.predict_sequence(frames_a)
+            pb = det.predict_sequence(frames_b)
+            self.assertEqual(len(pa), 10)
+            for da, db in zip(pa[:7], pb[:7]):
+                self.assertEqual([(d.x1, d.y1, d.x2, d.y2, d.score) for d in da], [(d.x1, d.y1, d.x2, d.y2, d.score) for d in db])
+
+            # Verify TBD mode causality and ego-motion-compensated static clutter suppression
+            det_tbd = RadarCenterCausalDetector(checkpoint_path=meta_p, tbd_enabled=True, device="cpu")
+            ta = det_tbd.predict_sequence(frames_a)
+            tb = det_tbd.predict_sequence(frames_b)
+            self.assertEqual(len(ta), 10)
+            for da, db in zip(ta[:7], tb[:7]):
+                self.assertEqual([(d.x1, d.y1, d.x2, d.y2, d.score) for d in da], [(d.x1, d.y1, d.x2, d.y2, d.score) for d in db])
+
+        from videosar.center_causal import CausalAffineTBDTracker
+
+        tbd = CausalAffineTBDTracker(out_thresh=0.02, box_smooth=0.5, vel_lead=0.0, coast_frames=0)
+        theta = np.deg2rad(1.0)
+        rot_m = np.array(
+            [[np.cos(theta), -np.sin(theta), 1.5], [np.sin(theta), np.cos(theta), -0.5], [0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        )
+        static_pt = np.array([100.0, 100.0, 1.0])
+        moving_pt = np.array([40.0, 60.0, 1.0])
+        scores_static, scores_moving = [], []
+        for step_idx in range(4):
+            step_m = np.eye(3, dtype=np.float64) if step_idx == 0 else rot_m
+            if step_idx > 0:
+                static_pt = step_m @ static_pt
+                moving_pt = step_m @ moving_pt + np.array([5.0, 0.0, 0.0])
+            boxes_in = np.array(
+                [
+                    [static_pt[0] - 4.0, static_pt[1] - 7.0, static_pt[0] + 4.0, static_pt[1] + 7.0],
+                    [moving_pt[0] - 4.0, moving_pt[1] - 7.0, moving_pt[0] + 4.0, moving_pt[1] + 7.0],
+                ],
+                dtype=np.float32,
+            )
+            scores_in = np.array([0.20, 0.20], dtype=np.float32)
+            ob, os_arr, _ = tbd.update(step_m, boxes_in, scores_in, 200, 200)
+            self.assertEqual(len(ob), 2)
+            # Match back by x coordinate
+            if abs(ob[0, 0] - boxes_in[0, 0]) < abs(ob[1, 0] - boxes_in[0, 0]):
+                scores_static.append(float(os_arr[0]))
+                scores_moving.append(float(os_arr[1]))
+            else:
+                scores_static.append(float(os_arr[1]))
+                scores_moving.append(float(os_arr[0]))
+        self.assertGreater(scores_moving[-1], scores_static[-1] * 2.0)
 
 
 if __name__ == "__main__":
