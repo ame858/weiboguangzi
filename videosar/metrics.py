@@ -27,9 +27,17 @@ class BoxDetection:
     score: float = 1.0
     class_id: int = 0
     track_id: int = -1
+    cx: float | None = None
+    cy: float | None = None
 
     def as_xyxy(self) -> np.ndarray:
         return np.array([self.x1, self.y1, self.x2, self.y2], dtype=np.float64)
+
+    def center_xy(self) -> Tuple[float, float]:
+        """Return weighted mask centroid when present, else box geometric center."""
+        x = float(self.cx) if self.cx is not None else 0.5 * (self.x1 + self.x2)
+        y = float(self.cy) if self.cy is not None else 0.5 * (self.y1 + self.y2)
+        return x, y
 
 
 def compute_iou_matrix(boxes_a: np.ndarray, boxes_b: np.ndarray) -> np.ndarray:
@@ -396,10 +404,18 @@ def evaluate_pixel_mask_metrics(
     union = float(np.count_nonzero(pred_union | gt_union))
     region_iou = 1.0 if union == 0.0 else inter / union
 
+    tn = float(pred_bin.size) - tp - fp - fn
+    fnr = (fn / (tp + fn)) if (tp + fn) > 0.0 else 0.0
+    fpr = (fp / (fp + tn)) if (fp + tn) > 0.0 else 0.0
+    ber = 0.5 * (fnr + fpr)
+    pixel_iou = 1.0 if (tp + fp + fn) == 0.0 else (tp / (tp + fp + fn))
+
     out: Dict[str, float] = {
         "pixel_precision": float(precision),
         "pixel_recall": float(recall),
         "pixel_f1": float(f1),
+        "pixel_iou": float(pixel_iou),
+        "ber": float(ber),
         "region_iou": float(region_iou),
     }
 
@@ -416,17 +432,89 @@ def evaluate_pixel_mask_metrics(
     return out
 
 
+def fit_local_polynomial_kinematics(
+    frame_ids: Sequence[int],
+    xs_px: Sequence[float],
+    ys_px: Sequence[float],
+    *,
+    pixel_spacing_m: float = 0.25,
+    frame_rate_hz: float = 5.0,
+    window_frames: int = 9,
+    degree: int = 2,
+    conf_weights: Sequence[float] | None = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Estimate smooth per-sample velocity ``(vx_mps, vy_mps)`` via local weighted polynomial fit.
+
+    At each sample index ``i`` along a track, fits a weighted polynomial of degree
+    ``min(degree, n_win - 1)`` in relative time ``tau = (f_j - f_i) / frame_rate_hz``
+    over neighboring observations within ``window_frames // 2`` frames (expanding to
+    the nearest 3 points when sparse). The degree-1 coefficient at ``tau = 0`` gives
+    the instantaneous velocity estimate without amplifying single-frame center jitter.
+    """
+    n = len(frame_ids)
+    vx_out = np.zeros(n, dtype=np.float64)
+    vy_out = np.zeros(n, dtype=np.float64)
+    if n < 2:
+        return vx_out, vy_out
+
+    f_arr = np.asarray(frame_ids, dtype=np.float64)
+    x_arr = np.asarray(xs_px, dtype=np.float64)
+    y_arr = np.asarray(ys_px, dtype=np.float64)
+    c_arr = (
+        np.clip(np.asarray(conf_weights, dtype=np.float64), 0.1, 1.0)
+        if conf_weights is not None
+        else np.ones(n, dtype=np.float64)
+    )
+    half_w = max(1.0, 0.5 * float(window_frames))
+    fps = max(float(frame_rate_hz), 1e-6)
+
+    for i in range(n):
+        df = np.abs(f_arr - f_arr[i])
+        idx = np.flatnonzero(df <= half_w)
+        if idx.size < min(3, n):
+            idx = np.argsort(df)[: min(3, n)]
+
+        tau = (f_arr[idx] - f_arr[i]) / fps
+        span = max(float(np.max(np.abs(tau))), 1.0 / fps)
+        u = np.clip(np.abs(tau) / (1.05 * span), 0.0, 1.0)
+        w = ((1.0 - u ** 3) ** 3) * c_arr[idx]
+        w = np.maximum(w, 1e-4)
+
+        deg = min(int(degree), int(idx.size) - 1)
+        if np.unique(tau).size <= deg:
+            deg = max(1, int(np.unique(tau).size) - 1)
+        if deg <= 0:
+            continue
+
+        cols = [np.ones_like(tau)] + [tau ** p for p in range(1, deg + 1)]
+        X = np.column_stack(cols)
+        WX = X * w[:, None]
+        reg = np.eye(deg + 1, dtype=np.float64) * 1e-8
+        reg[0, 0] = 0.0
+        XtWX = X.T @ WX + reg
+        bx = np.linalg.solve(XtWX, WX.T @ x_arr[idx])
+        by = np.linalg.solve(XtWX, WX.T @ y_arr[idx])
+        vx_out[i] = float(bx[1] * pixel_spacing_m)
+        vy_out[i] = float(by[1] * pixel_spacing_m)
+    return vx_out, vy_out
+
+
 def evaluate_kinematics_error(
     tracked_boxes: Sequence[BoxDetection],
     gt_kinematics: Sequence[Dict[str, object]],
     pixel_spacing_m: float = 0.25,
     frame_rate_hz: float = 5.0,
+    *,
+    method: str = "poly2",
+    window_frames: int = 9,
+    max_match_dist_px: float = 15.0,
 ) -> Dict[str, float]:
-    """Estimate speed/heading from tracked box centres and compare to GT.
+    """Estimate speed/heading from tracked trajectories and compare to GT.
 
-    Boxes are grouped by ``track_id`` and sorted by frame; each consecutive
-    pair yields a velocity sample. GT samples are matched by nearest frame and
-    position. Returns zeros (never NaN) when there are no matched samples.
+    Supports ``method='poly2'`` (sliding-window tri-cube weighted local quadratic
+    polynomial derivative) and ``method='diff'`` (adjacent-pair finite difference).
+    Uses :meth:`BoxDetection.center_xy` so mask weighted centroids are leveraged
+    automatically when available. Returns zeros when there are no matched samples.
     """
     by_track: Dict[int, List[BoxDetection]] = {}
     for b in tracked_boxes:
@@ -440,25 +528,54 @@ def evaluate_kinematics_error(
     speed_errors: List[float] = []
     heading_errors: List[float] = []
 
-    for track_id, boxes in by_track.items():
+    for _track_id, boxes in by_track.items():
         ordered = sorted(boxes, key=lambda b: b.frame_id)
-        for prev, cur in zip(ordered, ordered[1:]):
-            dx = ((cur.x1 + cur.x2) - (prev.x1 + prev.x2)) * 0.5
-            dy = ((cur.y1 + cur.y2) - (prev.y1 + prev.y2)) * 0.5
-            est_vx = (dx * pixel_spacing_m) / dt
-            est_vy = (dy * pixel_spacing_m) / dt
+        if len(ordered) < 2:
+            continue
+        centers = [b.center_xy() for b in ordered]
+        xs = [c[0] for c in centers]
+        ys = [c[1] for c in centers]
+
+        if method == "poly2":
+            vx_seq, vy_seq = fit_local_polynomial_kinematics(
+                [b.frame_id for b in ordered],
+                xs,
+                ys,
+                pixel_spacing_m=pixel_spacing_m,
+                frame_rate_hz=frame_rate_hz,
+                window_frames=window_frames,
+                degree=2,
+                conf_weights=[b.score for b in ordered],
+            )
+            est_pairs = [
+                (ordered[k], float(vx_seq[k]), float(vy_seq[k]))
+                for k in range(1, len(ordered))
+            ]
+        else:
+            est_pairs = []
+            for prev, cur in zip(ordered, ordered[1:]):
+                px0, py0 = prev.center_xy()
+                px1, py1 = cur.center_xy()
+                df = max(1, cur.frame_id - prev.frame_id)
+                est_vx = ((px1 - px0) * pixel_spacing_m) / (df * dt)
+                est_vy = ((py1 - py0) * pixel_spacing_m) / (df * dt)
+                est_pairs.append((cur, est_vx, est_vy))
+
+        for cur, est_vx, est_vy in est_pairs:
             est_speed = float(np.hypot(est_vx, est_vy))
             est_heading = float(np.arctan2(est_vy, est_vx))
 
             candidates = gt_by_frame.get(int(cur.frame_id), [])
             if not candidates:
                 continue
-            cx = (cur.x1 + cur.x2) * 0.5
-            cy = (cur.y1 + cur.y2) * 0.5
+            cx, cy = cur.center_xy()
             best = min(
                 candidates,
                 key=lambda r: (float(r["x_px"]) - cx) ** 2 + (float(r["y_px"]) - cy) ** 2,
             )
+            dist2 = (float(best["x_px"]) - cx) ** 2 + (float(best["y_px"]) - cy) ** 2
+            if dist2 > max_match_dist_px ** 2:
+                continue
             gt_speed = abs(float(best["v_mps"]))
             gt_heading = float(best["theta_rad"])
             speed_errors.append(abs(est_speed - gt_speed))
@@ -468,6 +585,8 @@ def evaluate_kinematics_error(
     n = len(speed_errors)
     return {
         "speed_mae_mps": float(np.mean(speed_errors)) if n else 0.0,
+        "speed_rmse_mps": float(np.sqrt(np.mean(np.square(speed_errors)))) if n else 0.0,
         "heading_mae_deg": float(np.mean(heading_errors)) if n else 0.0,
+        "heading_rmse_deg": float(np.sqrt(np.mean(np.square(heading_errors)))) if n else 0.0,
         "matched_velocity_samples": float(n),
     }

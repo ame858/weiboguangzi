@@ -25,8 +25,9 @@ if str(REPO_ROOT) not in sys.path:
 from videosar.config import MWPConfig, RadarConfig, SimulationConfig, VideoSARConfig
 from videosar.detectors import get_detector
 from videosar.experiment import ExperimentRunner
+from videosar.metrics import evaluate_pixel_mask_metrics
 from videosar.simulation import VideoSARSimulator
-from videosar.tracker import ByteTrackLite
+from videosar.tracker import SOTrackTracker, interpolate_track_gaps
 
 
 def _measure_shadow_contrast(frames: np.ndarray, masks: np.ndarray) -> float:
@@ -97,15 +98,17 @@ def main() -> int:
             contrasts.append(_measure_shadow_contrast(seq.frames, seq.shadow_masks))
 
             per_f = detector.predict_sequence(seq.frames)
-            tr = ByteTrackLite()
+            fd_flat = [d for fd in per_f for d in fd]
+            scores = [d.score for d in fd_flat]
+            hi = float(np.percentile(scores, 35)) if scores else 0.35
+            tr = SOTrackTracker(high_thresh=max(0.22, hi), low_thresh=min(0.18, hi * 0.6), min_hits=2, min_disp_px=1.0)
+            tr_raw = []
             for t_idx, fdets in enumerate(per_f):
-                tracked_f = tr.update(t_idx + 1, fdets)
+                tr_raw.extend(tr.update(t_idx + 1, fdets))
                 for d in fdets:
-                    d_off = type(d)(d.frame_id + frame_offset, d.x1, d.y1, d.x2, d.y2, d.score, d.class_id, d.track_id)
-                    all_preds.append(d_off)
-                for d in tracked_f:
-                    d_off = type(d)(d.frame_id + frame_offset, d.x1, d.y1, d.x2, d.y2, d.score, d.class_id, d.track_id)
-                    all_tracked.append(d_off)
+                    all_preds.append(type(d)(d.frame_id + frame_offset, d.x1, d.y1, d.x2, d.y2, d.score, d.class_id, d.track_id, d.cx, d.cy))
+            for d in interpolate_track_gaps(tr_raw, max_gap=3):
+                all_tracked.append(type(d)(d.frame_id + frame_offset, d.x1, d.y1, d.x2, d.y2, d.score, d.class_id, d.track_id, d.cx, d.cy))
             for g in seq.ground_truths:
                 all_gts.append(type(g)(g.frame_id + frame_offset, g.x1, g.y1, g.x2, g.y2, g.score, g.class_id, g.track_id))
             frame_offset += args.num_frames

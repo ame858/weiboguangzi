@@ -22,26 +22,28 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from videosar.config import DatasetConfig, MWPConfig, SimulationConfig, VideoSARConfig
+from videosar.config import DatasetConfig, MAPSConfig, MWPConfig, SimulationConfig, VideoSARConfig
 from videosar.datasets.base import load_grayscale_frame
 from videosar.datasets.snl import SNLDataset
 from videosar.datasets.vsmb import VSMBDataset
 from videosar.detectors import get_detector, list_detectors
 from videosar.experiment import ExperimentRunner
 from videosar.simulation import VideoSARSimulator
-from videosar.tracker import ByteTrackLite, detect_moving_shadows_baseline
-from videosar.metrics import BoxDetection
+from videosar.tracker import SOTrackTracker, detect_moving_shadows_baseline, interpolate_track_gaps
+from videosar.metrics import BoxDetection, evaluate_kinematics_error, evaluate_pixel_mask_metrics
 
 
 def _run_tracker_on_detections(detections, num_frames: int):
-    tracker = ByteTrackLite()
+    scores = [d.score for d in detections]
+    hi = float(np.percentile(scores, 35)) if scores else 0.35
+    tracker = SOTrackTracker(high_thresh=max(0.22, hi), low_thresh=min(0.18, hi * 0.6), min_hits=2, min_disp_px=1.0)
     by_frame = {}
     for d in detections:
         by_frame.setdefault(d.frame_id, []).append(d)
-    tracked = []
+    raw = []
     for fid in range(1, num_frames + 1):
-        tracked.extend(tracker.update(fid, by_frame.get(fid, [])))
-    return tracked
+        raw.extend(tracker.update(fid, by_frame.get(fid, [])))
+    return interpolate_track_gaps(raw, max_gap=3)
 
 
 def _flatten_detections(per_frame) -> list:
@@ -90,7 +92,12 @@ def evaluate_real_dataset(dataset, runner: ExperimentRunner, split_prefix: str, 
         for frame_id in range(1, num_frames + 1):
             ground_truths.extend(seq.annotations_by_frame.get(frame_id, []))
 
-        raw_dets = _flatten_detections(detector.predict_sequence(frames))
+        if hasattr(detector, "predict_sequence_with_masks"):
+            per_f, pred_masks = detector.predict_sequence_with_masks(frames)
+            raw_dets = _flatten_detections(per_f)
+        else:
+            pred_masks = None
+            raw_dets = _flatten_detections(detector.predict_sequence(frames))
         tracked = _run_tracker_on_detections(raw_dets, num_frames)
         res = runner.evaluate_split(
             split_name=f"{split_prefix}_{seq.sequence_id}",
@@ -119,6 +126,12 @@ def main() -> int:
     parser.add_argument("--resolution", type=int, default=256)
     parser.add_argument("--num-frames", type=int, default=24)
     parser.add_argument("--mwp-enabled", action="store_true")
+    parser.add_argument("--maps-enabled", action="store_true")
+    parser.add_argument(
+        "--backend",
+        choices=["real_bg_injection", "coherent_pulse", "maps_coherent"],
+        default="real_bg_injection",
+    )
     parser.add_argument("--bg-image", type=str, default=None)
     parser.add_argument(
         "--detector",
@@ -133,7 +146,9 @@ def main() -> int:
         seed=args.seed,
         output_dir=args.output_dir,
         mwp=MWPConfig(enabled=args.mwp_enabled),
+        maps=MAPSConfig(enabled=args.maps_enabled or (args.backend == "maps_coherent")),
         simulation=SimulationConfig(
+            backend=args.backend,
             height=args.resolution,
             width=args.resolution,
             num_frames=args.num_frames,
@@ -148,13 +163,24 @@ def main() -> int:
     detector = get_detector(args.detector)
 
     if args.mode in {"smoke", "simulate"}:
-        sim = VideoSARSimulator(cfg.simulation, cfg.radar, cfg.mwp)
+        sim = VideoSARSimulator(cfg.simulation, cfg.radar, cfg.mwp, cfg.maps)
         seq = sim.generate_sequence(sequence_id="sim_ka_curved_01", seed=args.seed)
         if args.mode == "simulate":
             seq.export_mot_directory(Path(args.output_dir) / "simulated_mot")
 
         raw_dets = _flatten_detections(detector.predict_sequence(seq.frames))
         tracked = _run_tracker_on_detections(raw_dets, num_frames=seq.frames.shape[0])
+        kin_eval = evaluate_kinematics_error(
+            tracked,
+            seq.kinematics,
+            pixel_spacing_m=cfg.radar.pixel_spacing_m,
+            frame_rate_hz=cfg.radar.frame_rate_hz,
+            method="poly2",
+        )
+        px_eval = None
+        if hasattr(detector, "predict_sequence_with_masks"):
+            _, pred_m = detector.predict_sequence_with_masks(seq.frames)
+            px_eval = evaluate_pixel_mask_metrics(pred_m, seq.shadow_masks, static_distractor_mask=seq.static_distractor_mask)
         res = runner.evaluate_split(
             split_name="synthetic_ka_baseline" + ("_mwp" if args.mwp_enabled else ""),
             domain="synthetic",
@@ -162,6 +188,8 @@ def main() -> int:
             ground_truths=seq.ground_truths,
             num_frames=seq.frames.shape[0],
             tracked_predictions=tracked,
+            pixel_metrics=px_eval,
+            kinematics_metrics=kin_eval,
         )
         artifacts = runner.save_artifacts()
         _record_detector_metadata(artifacts, args.detector)
@@ -174,6 +202,19 @@ def main() -> int:
         return 0
 
     if args.mode == "eval-vsmb":
+        vsmb_dir = Path(args.data_root)
+        if not vsmb_dir.is_dir():
+            print(
+                f"[eval-vsmb] VSMB dataset directory not found: {vsmb_dir}\n"
+                "Official VSMB release (45 videos, 4,394 frames):\n"
+                "  Repo: https://github.com/softwarePupil/VSMB\n"
+                "  Note: The README Baidu Netdisk link has been canceled/expired (see Issues #2-#5).\n"
+                "  Request a fresh link by emailing author Haoxiang Chen: hxchen1230@buaa.edu.cn\n"
+                "  (include your name, affiliation, intended use, and contact info).\n"
+                f"Extract into '{vsmb_dir}/<seq>/img1/*.png' + 'gt/gt.txt' and re-run.",
+                file=sys.stderr,
+            )
+            return 1
         ds = VSMBDataset(
             root_dir=args.data_root,
             split="test",

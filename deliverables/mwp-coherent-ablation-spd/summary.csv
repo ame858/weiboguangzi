@@ -1,0 +1,6 @@
+split_name,domain,num_frames,num_gt,num_pred,map_50,map_30,precision_50,recall_50,fa_per_frame_50,recall_at_1_fa,mota,idf1,hota,id_switches,condition_tag,pixel_f1,region_iou,avg_frame_time_ms,speed_mae_mps
+ka_ideal_no_mwp,synthetic,144,1046,1063,0.7073,0.7511,0.7084,0.7199,2.1528,0.7141,0.4637,0.2458,0.1852,104,ka_ideal_no_mwp,0.0000,0.0000,,0.0000
+mwp_narrow_50hz,synthetic,144,1046,968,0.7026,0.7505,0.7758,0.7180,1.5069,0.7151,0.4455,0.2398,0.1870,97,mwp_narrow_50hz,0.0000,0.0000,,0.0000
+mwp_mid_250hz,synthetic,144,1046,829,0.6846,0.7346,0.8830,0.6998,0.6736,0.6998,0.4101,0.2211,0.1774,99,mwp_mid_250hz,0.0000,0.0000,,0.0000
+mwp_high_1khz,synthetic,144,1046,832,0.5761,0.6736,0.7692,0.6119,1.3333,0.6004,0.2811,0.1737,0.1466,104,mwp_high_1khz,0.0000,0.0000,,0.0000
+mwp_severe_20khz,synthetic,144,1046,481,0.0075,0.0355,0.1143,0.0526,2.9583,0.0210,-0.2524,0.0192,0.0241,18,mwp_severe_20khz,0.0000,0.0000,,0.0000

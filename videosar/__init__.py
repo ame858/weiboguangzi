@@ -3,6 +3,7 @@
 from videosar.config import (
     DatasetConfig,
     EvalConfig,
+    MAPSConfig,
     MWPConfig,
     RadarConfig,
     SimulationConfig,
@@ -12,6 +13,7 @@ from videosar.config import (
 __all__ = [
     "DatasetConfig",
     "EvalConfig",
+    "MAPSConfig",
     "MWPConfig",
     "RadarConfig",
     "SimulationConfig",

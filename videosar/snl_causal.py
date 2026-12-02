@@ -121,6 +121,17 @@ class CausalFeatures:
             fused = np.minimum(residual, motion)
             reference = max(float(np.median(smooth)), 1e-8)
             old = np.minimum((np.max(history_image, axis=0) - smooth) / reference, 1 - smooth / reference)
+        elif past:
+            # Causal cold-start (frames 1..5 before lag=6 is populated):
+            # transforms < 6 so position drift is zero; use causal past directly.
+            prev = past[-1]
+            history_image = np.stack(list(past))
+            residual = np.maximum(0, np.quantile(history_image, 0.75, axis=0).astype(np.float32) - smooth)
+            fast = np.maximum(0, prev - smooth)
+            motion = np.maximum(np.max(history_image, axis=0) - smooth, 0)
+            fused = np.minimum(residual, motion)
+            reference = max(float(np.median(smooth)), 1e-8)
+            old = np.minimum((np.max(history_image, axis=0) - smooth) / reference, 1 - smooth / reference)
         else:
             fused = residual
         past.append(smooth)

@@ -1,0 +1,3 @@
+split_name,domain,num_frames,num_gt,num_pred,map_50,map_30,precision_50,recall_50,fa_per_frame_50,recall_at_1_fa,mota,idf1,hota,id_switches,condition_tag,pixel_f1,region_iou,avg_frame_time_ms,speed_mae_mps
+snl_617_899_unet_causal,real,283,1415,3513,0.0004,0.0536,0.0088,0.0219,12.3039,0.0007,-1.9293,0.0029,0.0180,21,unet_5ch_thr0.60,0.0000,0.0000,102.480,0.0000
+proposal_v2_id_test_unet_causal,synthetic,150,1046,737,0.0227,0.1213,0.1425,0.1004,4.2133,0.0249,-0.4522,0.0372,0.0498,63,sim_unet_5ch_thr0.75,0.0000,0.0000,,0.0000

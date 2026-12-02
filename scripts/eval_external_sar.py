@@ -28,8 +28,9 @@ if str(REPO_ROOT) not in sys.path:
 from videosar.config import MWPConfig, RadarConfig, SimulationConfig, VideoSARConfig
 from videosar.detectors import get_detector
 from videosar.experiment import ExperimentRunner
+from videosar.metrics import evaluate_pixel_mask_metrics
 from videosar.simulation import VideoSARSimulator
-from videosar.tracker import ByteTrackLite
+from videosar.tracker import SOTrackTracker, interpolate_track_gaps
 
 
 def _read_mp4_gray(path: Path, max_frames: int = 40, crop_size: int = 720) -> np.ndarray:
@@ -57,19 +58,25 @@ def _read_mp4_gray(path: Path, max_frames: int = 40, crop_size: int = 720) -> np
 
 
 def _track(dets, num_frames: int):
-    tr = ByteTrackLite()
+    scores = [d.score for d in dets]
+    hi = float(np.percentile(scores, 35)) if scores else 0.35
+    lo = min(0.18, hi * 0.6)
+    tr = SOTrackTracker(high_thresh=max(0.22, hi), low_thresh=lo, min_hits=2, min_disp_px=1.0)
     by_f = {}
     for d in dets:
         by_f.setdefault(d.frame_id, []).append(d)
-    out = []
+    raw = []
     for fid in range(1, num_frames + 1):
-        out.extend(tr.update(fid, by_f.get(fid, [])))
-    return out
+        raw.extend(tr.update(fid, by_f.get(fid, [])))
+    return interpolate_track_gaps(raw, max_gap=3)
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description="Cross-sensor real SAR empty-scene & injection benchmark")
     p.add_argument("--external-root", type=Path, default=REPO_ROOT / "runs/snl-causal-study/external-sar")
+    p.add_argument("--iceye-dir", type=Path, default=None, help="Optional override directory containing *_VID.mp4 scenes.")
+    p.add_argument("--max-iceye", type=int, default=2, help="Maximum ICEYE *_VID.mp4 files to benchmark.")
+    p.add_argument("--skip-vsd", action="store_true", help="Evaluate only ICEYE scenes without VSDFormer.")
     p.add_argument("--detector", default="yolo11_p2_registered")
     p.add_argument("--weights", type=Path, default=None)
     p.add_argument("--max-frames", type=int, default=40)
@@ -78,14 +85,15 @@ def main() -> int:
     args = p.parse_args()
 
     videos = []
-    vsd_dir = args.external_root / "vsdformer"
-    for name in ("Noisy_Qatar.mp4", "Noisy_Australia.mp4", "Noisy_Rotterdam.mp4"):
-        p_mp4 = vsd_dir / name
-        if p_mp4.is_file():
-            videos.append((f"vsd_{p_mp4.stem.lower()}", p_mp4))
-    iceye_dir = args.external_root / "iceye-open"
+    if not args.skip_vsd:
+        vsd_dir = args.external_root / "vsdformer"
+        for name in ("Noisy_Qatar.mp4", "Noisy_Australia.mp4", "Noisy_Rotterdam.mp4"):
+            p_mp4 = vsd_dir / name
+            if p_mp4.is_file():
+                videos.append((f"vsd_{p_mp4.stem.lower()}", p_mp4))
+    iceye_dir = args.iceye_dir if args.iceye_dir is not None else (args.external_root / "iceye-open")
     if iceye_dir.is_dir():
-        for p_mp4 in sorted(iceye_dir.glob("*_VID.mp4"))[:2]:
+        for p_mp4 in sorted(iceye_dir.glob("*_VID.mp4"))[: args.max_iceye]:
             videos.append((f"iceye_{p_mp4.stem[:12].lower()}", p_mp4))
 
     if not videos:
