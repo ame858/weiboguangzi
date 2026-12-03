@@ -8,7 +8,7 @@
 
 ### 1. 外部实测 SAR（VSDFormer 3 景 + ICEYE 2 景，`deliverables/external-sar-eval-spd-tbd/` & `external-sar-eval-yolo-tbd/`）
 
-| 场景 / 域 | `spd_unet_causal` | **`spd_unet_tbd`（本轮）** | `yolo11_p2_registered` | **`yolo11_p2_tbd`（本轮）** |
+| 场景 / 域 | `spd_unet_causal` | **`spd_unet_tbd`** | `yolo11_p2_registered` | **`yolo11_p2_tbd`** |
 | :--- | ---: | ---: | ---: | ---: |
 | `vsd_noisy_qatar` (real 空场 FA/帧) | 0.10 | 0.28 | 0.05 | **0.03** |
 | `vsd_noisy_australia` (real 空场 FA/帧) | 0.05 | 0.15 | 87.25 | **11.72** (`-86.6%`) |
@@ -52,7 +52,7 @@
 
 ## 二、圆周旋转 Sim-to-Real 零样本迁移闭环（`scripts/train_sim2real_circular.py`）
 
-- **定位根因**：旧版 `proposal_v2` 仿真器将 `660×720` SNL 底图压缩至 `256×256`（`2.7×` 尺度失配），且缺乏连续圆周平台旋转（`0°/frame`）与仿射对齐表征，导致 Phase 2 `synth_only` 在 SNL 上零样本迁移恒为 `0.0000 / 0.0000`。
+- **定位根因**：旧版 `proposal_v2` 仿真器将 `660×720` SNL 底图压缩至 `256×256`（`2.7×` 尺度失配），且缺乏连续圆周平台旋转（`0°/frame`）与仿射对齐表征，导致仅平移配准下的纯合成模型 `synth_only` 在 SNL 上零样本迁移恒为 `0.0000 / 0.0000`。
 - **物理闭环改进**：在 `videosar/config.py` 与 `videosar/simulation.py` 新增 `rotation_deg_per_frame`（支持圆周连续旋转及图像/掩膜/GT 联合变换）和 `crop_real_background`（原生像素尺度随机裁剪），并使用仅含合成目标与 SNL `≤520` 空背景中值（**0 条 SNL 真值标注**）的 28 段序列（756 帧）训练 `RadarCenterNet (tiny_wide)` + `CausalAffineTBDTracker`（`vel_lead=0.0`）。
 - **零样本盲测结果**：
   - `val 521–600`：`raw` `mAP@0.5 = 0.0008, mAP@0.3 = 0.0533` → `tbd` **`mAP@0.5 = 0.0019, mAP@0.3 = 0.1098`**（ep 12 达 `0.1330`）

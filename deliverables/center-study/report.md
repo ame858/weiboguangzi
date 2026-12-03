@@ -4,9 +4,9 @@
 
 ## 实验设计
 
-上一轮局部对比度 U-Net 的 185 次漏检中，184 次在固定概率阈值后已缺少满足 IoU ≥ 0.50 的候选。本轮检验直接学习小阴影的中心和四条边，能否改善候选匹配。[上一轮诊断](../contrast-study/report.md)
+此前局部对比度 U-Net 的 185 次漏检中，184 次在固定概率阈值后已缺少满足 IoU ≥ 0.50 的候选。本实验检验直接学习小阴影的中心和四条边，能否改善候选匹配。[对比度实验诊断](../contrast-study/report.md)
 
-直接从中心点回归候选框的思路来自 CenterNet，按像素位置预测四边距离参考 FCOS。本轮在项目已有的 SMP U-Net 解码器中增加中心及四边输出，保留单通道分割输出。中心标签取可见掩膜外接框的整数中心，热图使用标准差 1 像素的高斯标注。四边距离在真值中心以 `log1p` 参数化。联合损失为原分割 BCE＋Dice、中心焦点损失及权重 0.25 的四边 Smooth L1 损失。直接候选每帧取热图最高点及其四边距离，达到验证阈值时输出一个矩形。该设计适用于本轮每帧至多一个目标的设定。[CenterNet 论文](https://arxiv.org/abs/1904.07850) · [原项目](https://github.com/xingyizhou/CenterNet) · [FCOS 论文](https://arxiv.org/abs/1904.01355) · [SMP 项目](https://github.com/qubvel-org/segmentation_models.pytorch)
+直接从中心点回归候选框的思路来自 CenterNet，按像素位置预测四边距离参考 FCOS。实验在项目已有的 SMP U-Net 解码器中增加中心及四边输出，保留单通道分割输出。中心标签取可见掩膜外接框的整数中心，热图使用标准差 1 像素的高斯标注。四边距离在真值中心以 `log1p` 参数化。联合损失为原分割 BCE＋Dice、中心焦点损失及权重 0.25 的四边 Smooth L1 损失。直接候选每帧取热图最高点及其四边距离，达到验证阈值时输出一个矩形。该设计适用于每帧至多一个目标的设定。[CenterNet 论文](https://arxiv.org/abs/1904.07850) · [原项目](https://github.com/xingyizhou/CenterNet) · [FCOS 论文](https://arxiv.org/abs/1904.01355) · [SMP 项目](https://github.com/qubvel-org/segmentation_models.pytorch)
 
 复用局部对比度实验的 48 段训练和 24 段验证。联合模型与已训练的局部对比度对照使用相同初始化权重、四通道输入、训练数据、随机种子和六轮预算。中心和边界从新增权重学习。两项候选分别使用同一联合检查点的分割和直接候选框输出，按验证集独立冻结阈值。另保留冻结原网格 U-Net、开源 SMP FPN 和背景差分。[冻结协议](../../runs/center-study/protocol.json) · [验证冻结记录](../../runs/center-study/frozen_validation.json)
 
@@ -40,7 +40,7 @@
 
 ## 复现
 
-从仓库根目录使用现有 U-Net 环境。第一个命令读取上一轮已冻结的训练与验证归档，绘图另需 NumPy 和 Matplotlib ≥3.7。
+从仓库根目录使用现有 U-Net 环境。第一个命令读取前序已冻结的训练与验证归档，绘图另需 NumPy 和 Matplotlib ≥3.7。
 
 ```powershell
 $env:OPENBLAS_NUM_THREADS = '1'

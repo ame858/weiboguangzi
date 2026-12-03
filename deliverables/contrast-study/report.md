@@ -4,7 +4,7 @@
 
 ## 实验设计
 
-上一轮时序实验的原网格微调 U-Net 漏检中，87.5% 发生在可见标注小于 24 像素的阴影。本轮以两个空间尺度显式提供暗中心线索，检验它能否在相同训练数据和预算下增加小阴影召回。[此前的面积诊断](../temporal-study/report.md)
+此前时序实验的原网格微调 U-Net 漏检中，87.5% 发生在可见标注小于 24 像素的阴影。本实验以两个空间尺度显式提供暗中心线索，检验它能否在相同训练数据和预算下增加小阴影召回。[此前的面积诊断](../temporal-study/report.md)
 
 使用主种子 101641 生成 108 个独立纯回波场景，2,160 帧。训练、验证和锁定测试按场景划分为 48、24、36 段。各划分均衡覆盖 61／91 脉冲，固定 600 MHz、成像后 25 dB、0.25 m 像素间隔和真实逐脉冲目标运动。每个划分的一半为小目标，其中一半叠加慢速和静态暗区，另有正常目标与含静态暗区的无目标对照。[冻结协议](../../runs/contrast-study/protocol.json) · [数据清单](../../runs/contrast-study/dataset/manifest.csv)
 
@@ -52,4 +52,4 @@ $run = 'runs\contrast-study-repro'
 python deliverables\contrast-study\plot_results.py $run "$run\contrast-results.png"
 ```
 
-通过现有 `detect --method learned --model` 入口调用候选配置。新配置在锁定序列的部署预测已与实验存档逐字节比对；旧配置也复现了既有预测。108 段数据哈希、4,320 条逐帧检测和 15 项场景配对差已独立复算，21 项自动测试通过。结果适用于本轮 600 MHz、25 dB、61／91 脉冲的纯回波仿真。[局部对比度配置](models/local_contrast.json) · [续训对照配置](models/continued.json) · [独立核对](../../runs/contrast-study/prediction_audit.json) · [完整证据包](../../runs/contrast-study-evidence.zip)
+通过现有 `detect --method learned --model` 入口调用候选配置。新配置在锁定序列的部署预测已与实验存档逐字节比对；旧配置也复现了既有预测。108 段数据哈希、4,320 条逐帧检测和 15 项场景配对差已独立复算，21 项自动测试通过。结果适用于本次 600 MHz、25 dB、61／91 脉冲的纯回波仿真。[局部对比度配置](models/local_contrast.json) · [续训对照配置](models/continued.json) · [独立核对](../../runs/contrast-study/prediction_audit.json) · [完整证据包](../../runs/contrast-study-evidence.zip)

@@ -17,7 +17,7 @@
 | U-Net | Segmentation Models PyTorch 0.5.0 | ResNet-18 三层编码器，双通道输入、单通道输出 | 随机 |
 | FPN | Segmentation Models PyTorch 0.5.0 | 相同 ResNet-18 编码深度，金字塔和分割通道分别为 64 和 32 | 随机 |
 | LR-ASPP | Torchvision 0.22.1 | 官方 MobileNetV3-Large 工厂函数，首层输入改为双通道，输出改为一个类别 | 随机 |
-| 原网格微调 U-Net | Segmentation Models PyTorch 0.5.0 | 原始 64×80 网格，复用上一轮已冻结权重及操作点 | 原申报书权重 |
+| 原网格微调 U-Net | Segmentation Models PyTorch 0.5.0 | 原始 64×80 网格，复用前序已冻结权重及操作点 | 原申报书权重 |
 | 两倍输入微调 U-Net | Segmentation Models PyTorch 0.5.0 | 特征双线性插值至 128×160，分割分数回到原网格 | 同一原申报书权重 |
 
 随机初始化的三个方法使用相同的训练数据、归一化、加权二元交叉熵与 Dice 损失、翻转增强、AdamW、批量 32 和最多 8 轮的预算，初始学习率 0.001。两种微调 U-Net 均从同一原检查点出发，沿用归一化及 0.00035 初始学习率。插值仅改变网络内部计算网格，输入的回波观测信息相同。比较报告本机 SAR 仿真结果。[SMP FPN 文档](https://smp.readthedocs.io/en/latest/models.html#fpn) · [SMP MIT 许可证](https://github.com/qubvel-org/segmentation_models.pytorch/blob/main/LICENSE) · [Torchvision LR-ASPP 实现](https://github.com/pytorch/vision/blob/v0.22.1/torchvision/models/segmentation/lraspp.py) · [Torchvision 许可证](https://github.com/pytorch/vision/blob/v0.22.1/LICENSE)

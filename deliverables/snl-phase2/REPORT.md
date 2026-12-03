@@ -1,4 +1,4 @@
-# Phase 2：因果配准特征 + 高分辨切块 YOLO11s-P2（SNL 617–899 标准盲测）
+# 因果配准特征 + 高分辨切块 YOLO11s-P2（SNL 617–899 标准盲测）
 
 > git_commit: `cdb0e42822a500b57b2c4fe5b63d5cd979e278f9` · seed: `42` · feature: `registered` · tile: `384x384` -> `imgsz=512`
 

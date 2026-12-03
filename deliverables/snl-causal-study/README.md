@@ -102,7 +102,7 @@ $run = 'runs\snl-causal-study\prospective'
 
 `snl_proposal_audit.py` 汇总多模型候选，并将各候选的尺寸保持一致、在画面内随机重新放置中心作为对照。分析分别计算中心距离 5 像素和框 IoU ≥ 0.50 的一对一覆盖上限。
 
-主要记录为 `development-status.json`、逐模型开发记录、`causality-check.json` 和正式盲测结果。冻结前的开发记录用于迭代，正式指标来自独立解封后的坐标匹配。
+主要记录为 `development-status.json`、逐模型开发记录、`causality-check.json` 和正式盲测结果。冻结前的开发记录用于方法验证，正式指标来自独立解封后的坐标匹配。
 
 [SNL 官方视频](https://www.sandia.gov/app/uploads/sites/124/2021/08/eubankgateandtrafficvideosar.mp4) · [公开标注](https://github.com/Jiangxb8/Video-SAR/tree/28a6ee2cff7913d817816c01589e46c862927df0) · [Torchvision 预训练权重](https://download.pytorch.org/models/fasterrcnn_resnet50_fpn_coco-258fb6c6.pth)
 
@@ -190,7 +190,7 @@ DSENet 的主结果表列示查准率 92.40%、召回率 75.50%、F1 83.10%。�
 
 已核验原视频、社区 LabelMe 框、四篇论文和两个候选公开资料库。现成可复跑的同域对照为 Jiangxb8 的 Faster R-CNN，按当前开发协议得到 F1 19.43%。完整的论文标注、精确划分和官方权重仍待取得。VSMB 发布入口未能提供可核验归档。[论文材料与开源对照](research-materials.md)
 
-在三个公开时间段各抽首、中、末一帧，共覆盖 78 个框。九帧映射均在邻近五帧的相关比较中排名第一，相关系数 0.9920–0.9979。9 帧的高相关局部图块位移中位数为 0.67–0.83 个社区参考图像像素。已有的训练段仿射敏感性检查将开发匹配数从 102 降至 94。本轮沿用原映射和社区标注协议。九帧抽查验证了帧与坐标，大范围的语义边界一致性需要独立标注才能评估。[九帧叠框](../../runs/snl-causal-study/prospective/annotation-audit-nine.png) · [坐标核验](../../runs/snl-causal-study/prospective/annotation-audit-nine.json) · [仿射敏感性](../../runs/snl-causal-study/prospective/detection-error-audit-radar-center-stacked-epoch36-contrast1.35-support3.json)
+在三个公开时间段各抽首、中、末一帧，共覆盖 78 个框。九帧映射均在邻近五帧的相关比较中排名第一，相关系数 0.9920–0.9979。9 帧的高相关局部图块位移中位数为 0.67–0.83 个社区参考图像像素。已有的训练段仿射敏感性检查将开发匹配数从 102 降至 94。该核验沿用原映射和社区标注协议。九帧抽查验证了帧与坐标，大范围的语义边界一致性需要独立标注才能评估。[九帧叠框](../../runs/snl-causal-study/prospective/annotation-audit-nine.png) · [坐标核验](../../runs/snl-causal-study/prospective/annotation-audit-nine.json) · [仿射敏感性](../../runs/snl-causal-study/prospective/detection-error-audit-radar-center-stacked-epoch36-contrast1.35-support3.json)
 
 | 开发段逐框结果 | 数量 | 标注框宽×高中位数 |
 | --- | ---: | ---: |
@@ -243,7 +243,7 @@ RetinaNet 提供的候选增加了覆盖范围，融合后的 155 个命中伴�
 
 在同一两路候选上允许逐轴 −2、0、+2 px 平移和 0.8、1.0、1.2 倍缩放时，真值指导的一对一匹配上限为 **376/449**。据此训练局部复核网络。候选生成器仅使用编号 2–218 的训练标签，复核网络在其对 242–296 的预测上拟合，共 12,347 个训练图块。将该网络接到全训练段检测器后，校准首选的开发成绩为 25 个命中、35 个误报、F1 9.82%。学习到的框修正使候选覆盖从 319/449 降到 286/449。该试验表明真值指导的几何上限还未转化为可靠检测。[几何上限](../../runs/snl-causal-study/prospective/retinanet-bounded-geometry.json) · [复核网络对照](../../runs/snl-causal-study/prospective/retinanet-refinement-comparison.json)
 
-追加了一次仿真对比度适配试验。每段在 SNL 早期训练标签的正局部对比度中抽取目标值，利用仿真掩膜边缘的渐变权重减弱过暗阴影。仿真对比度中位数由 0.2451 降至 0.0686，SNL 早期训练的正对比度中位数为 0.0353。复用直接训练对照，适配预训练后开发 F1 为 **18.24%**，配对差值为 −2.90 个百分点，95% 区间为 [−6.26，+0.28] 个百分点。全部候选匹配上限为 129/449。本轮源训练使用 CUDA，早先未经适配的源训练使用 CPU。[适配预训练报告](../../runs/snl-causal-study/prospective/simulation-pretraining-contrast-comparison.json)
+追加了一次仿真对比度适配试验。每段在 SNL 早期训练标签的正局部对比度中抽取目标值，利用仿真掩膜边缘的渐变权重减弱过暗阴影。仿真对比度中位数由 0.2451 降至 0.0686，SNL 早期训练的正对比度中位数为 0.0353。复用直接训练对照，适配预训练后开发 F1 为 **18.24%**，配对差值为 −2.90 个百分点，95% 区间为 [−6.26，+0.28] 个百分点。全部候选匹配上限为 129/449。对比度适配源训练使用 CUDA，早先未经适配的源训练使用 CPU。[适配预训练报告](../../runs/snl-causal-study/prospective/simulation-pretraining-contrast-comparison.json)
 
 ```powershell
 & $studyPy deliverables\snl-causal-study\experiment.py center-recurrent-temporal --profile prospective --output $run --ffmpeg $f
@@ -614,7 +614,7 @@ F1 差值为 +1.57 个百分点，六帧分块配对的 95% 区间为 [−2.48�
 | 直接反馈 | 32.43% | 21.43% | 62 | 94 | 39.74% | 13.81% | 20.50% |
 | 位移校正后反馈 | 32.43% | 21.43% | 62 | 95 | 39.49% | 13.81% | 20.46% |
 
-按每帧与零反馈组相同的输出数量比较，零反馈命中 96 个，两种反馈各命中 91 个。固定反馈模型的权重，推理时清空历史通道，直接反馈和位移校正模型分别命中 92 个、91 个。本轮未观察到历史热图提供稳定增益。正式盲测保持封存。[直接反馈结果](../../runs/snl-causal-study/prospective/feedback-center/comparison.json) · [位移校正结果](../../runs/snl-causal-study/prospective/feedback-center-aligned/comparison.json) · [等数量比较](../../runs/snl-causal-study/prospective/feedback-center-aligned/fixed-count.json)
+按每帧与零反馈组相同的输出数量比较，零反馈命中 96 个，两种反馈各命中 91 个。固定反馈模型的权重，推理时清空历史通道，直接反馈和位移校正模型分别命中 92 个、91 个。实验未观察到历史热图提供稳定增益。正式盲测保持封存。[直接反馈结果](../../runs/snl-causal-study/prospective/feedback-center/comparison.json) · [位移校正结果](../../runs/snl-causal-study/prospective/feedback-center-aligned/comparison.json) · [等数量比较](../../runs/snl-causal-study/prospective/feedback-center-aligned/fixed-count.json)
 
 ```powershell
 & $studyPy deliverables\snl-causal-study\snl_feedback_center.py --output $run --ffmpeg $f
@@ -683,7 +683,7 @@ F1 差值为 +1.57 个百分点，六帧分块配对的 95% 区间为 [−2.48�
 
 框互证补检在开发段比交付版高 0.76 个百分点 F1，六帧分块配对 95% 区间为 [−0.69，+2.16] 个百分点。固定原分组的逐帧补检数量，两组分别新增 7 和 8 个命中。固定框互证组的逐帧补检数量，两组均新增 12 个命中。折外首选在开发段 F1 略低于交付版。补检作为研究配置，正式验收段继续封存。
 
-另在原七帧 4,096 格点与多尺度局部候选的基础上加入本轮四组密集框。去重及排序前，真值辅助的一对一匹配由 365/449 提高到 373/449。这个数值描述候选池的几何覆盖。正式评测仍使用冻结输出和 IoU ≥ 0.50。
+另在原七帧 4,096 格点与多尺度局部候选的基础上加入四组密集框。去重及排序前，真值辅助的一对一匹配由 365/449 提高到 373/449。这个数值描述候选池的几何覆盖。正式评测仍使用冻结输出和 IoU ≥ 0.50。
 
 运行在 `runs/snl-causal-study/prospective/candidate-consensus` 保存权重哈希与冻结参数、双口径评分、逐帧计数及候选覆盖审计。命令沿用上节滚动验证权重和已核验的七帧交付模型回放。覆盖审计另需先前留存的 4,096 格点和运动特征。
 
@@ -772,7 +772,7 @@ $weakReplay = 'runs\snl-causal-study\external-sar\weak-replay'
 
 ## 弱阴影训练配比与等预算候选
 
-固定上一轮原灰度加残差结构，保留 480 个鹿特丹训练样本的数量、注入框、随机初始化及 12 轮预算。按固定种子选出 80 个 15 级样本，仅将名义暗化改为 7 级。已核对其余 400 个样本逐像素相同，80 个编辑样本在目标框内的暗化中位数从 15 降至 7 级。用鹿特丹空间隔离区选择阈值，两组校准的无注入输出上限均为零。
+固定原灰度加残差结构，保留 480 个鹿特丹训练样本的数量、注入框、随机初始化及 12 轮预算。按固定种子选出 80 个 15 级样本，仅将名义暗化改为 7 级。已核对其余 400 个样本逐像素相同，80 个编辑样本在目标框内的暗化中位数从 15 降至 7 级。用鹿特丹空间隔离区选择阈值，两组校准的无注入输出上限均为零。
 
 复核用新种子和窗口，包含卡塔尔、澳大利亚、丹佛和此前未用过的墨西哥城采集。每个场景有 72 个弱注入、72 个强注入和 72 个无注入窗口。弱、强分别为名义 5、15 级。各自校准阈值为 0.50 和 0.55，弱命中从 2/288 降为 1/288，无注入窗口输出从 44 增至 60，总体 F1 从 8.89% 降至 5.87%。强阴影命中从 31 降至 22，召回差为 −3.13 个百分点，按场景内空间块配对重采样的 95% 区间为 [−7.99，+0.70] 个百分点。固定共同阈值 0.50 时弱命中仍为 2 和 1，总体 F1 为 8.89% 和 6.53%。[墨西哥城官方数据项](https://iceye-open-data-catalog.s3.us-west-2.amazonaws.com/stac-items/2026/03/ICEYE_9G3MZC_20260317T141841Z_9307864_X49_SLEDF.json)
 
@@ -807,7 +807,7 @@ $quotaRun = "$weakFollowup\quota"
 
 逐窗口独立复算后，在每个场景的 9 个空间窗内按窗配对重采样 10,000 次，保留每窗全部时刻与注入深度，种子为 498。相对原热图，几何树和因果特征树的 NMS 前弱覆盖分别增 4.17 和 5.90 个百分点，95% 区间为 [0.35，7.99] 和 [1.04，11.11] 个百分点。总体 F1 分别降 3.81 和 10.49 个百分点，95% 区间为 [−6.29，−1.39] 和 [−12.98，−8.08] 个百分点。区间反映这四个固定背景中的窗口变动。[逐窗口计数](../../runs/snl-causal-study/external-sar/injected-weak-grid-ranking/case-rows.csv) · [候选覆盖表](../../runs/snl-causal-study/external-sar/injected-weak-grid-ranking/candidate-rows.csv)
 
-运行目录 `runs/snl-causal-study/external-sar/injected-weak-grid-ranking` 另含两棵树的权重、逐窗口匹配和弱阴影候选覆盖表。重跑需上一轮归档及利马官方 MP4 和 STAC JSON，使用安装 LightGBM 的研究环境。
+运行目录 `runs/snl-causal-study/external-sar/injected-weak-grid-ranking` 另含两棵树的权重、逐窗口匹配和弱阴影候选覆盖表。重跑需既有特征归档及利马官方 MP4 和 STAC JSON，使用安装 LightGBM 的研究环境。
 
 ```powershell
 & $studyPy deliverables\snl-causal-study\snl_external_grid_ranking.py --output 'runs\snl-causal-study\external-sar\grid-ranking-replay' --ffmpeg $f
@@ -949,7 +949,7 @@ $tileRun = 'runs\snl-causal-study\external-sar\lima-window-replay'
 
 ## 视频压缩与亮度范围对照
 
-利马官方 MP4 的码流是 MPEG-4 Part 2 Simple Profile（`mp4v`），1 fps，只有 I/P 帧。逐帧 VOP 起始量化参数的中位数为 4。本实验从同一次采集的已对齐瓦片取西、东两个 80×112 像素窗口，与上一轮中心窗口间隔 8 像素。复用同一空间变换。两个新窗口在校准后的帧上，TIFF 与 MP4 的空间 Spearman 相关中位数为 0.927、0.851。
+利马官方 MP4 的码流是 MPEG-4 Part 2 Simple Profile（`mp4v`），1 fps，只有 I/P 帧。逐帧 VOP 起始量化参数的中位数为 4。本实验从同一次采集的已对齐瓦片取西、东两个 80×112 像素窗口，与前述中心窗口间隔 8 像素。复用同一空间变换。两个新窗口在校准后的帧上，TIFF 与 MP4 的空间 Spearman 相关中位数为 0.927、0.851。
 
 TIFF 的灰度按前 5 帧映射到公共尺度，先注入已知轨迹，再生成整 8 位亮度。比较未压缩、固定 q2／q4／q8 的 MPEG-4 编解码，以及将 0–255 映射到 16–235 后再展开的亮度往返。有限范围同时做无压缩和 q4 两组。受控编码直接写入并读取 Y 平面，使用 12 帧 GOP 和零 B 帧。无损基准逐像素一致，所有分支注入前的 5 帧暖机逐像素一致。官方 MP4 作为解码后注入的产品参照。
 

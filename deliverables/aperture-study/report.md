@@ -8,7 +8,7 @@
 
 35 GHz 载频、600 MHz 带宽、5 ms 脉冲间隔和 2.4 m/s 平台速度固定。三档孔径绕每个帧中心对称取脉冲，共用距离采样网格。重叠的脉冲共用同一原始复高斯噪声样本，各档分别把成像后信噪比标定到 25 dB。61 与 91 脉冲的孔径跨度超过帧间隔，统计区间按场景族做 2,000 次重采样。
 
-沿用上一轮冻结 U-Net、开源 SMP FPN 与背景差分、亚像素配准和 IoU ≥ 0.50 目标级匹配。复跑 `aperture-01` 的三种版本，观察、掩膜、参考和元数据哈希一致。72 段信噪比偏差均小于 0.1 dB。独立复算核对了 4,320 条逐帧检测结果、36 组条件汇总、27 项配对召回或虚警差和 18 项固定轮廓召回。[协议](../../runs/aperture-study/protocol.json) · [数据清单](../../runs/aperture-study/dataset/manifest.csv) · [数据验收](../../runs/aperture-study/dataset/validation.json) · [独立复算](../../runs/aperture-study/prediction_audit.json)
+沿用前序冻结 U-Net、开源 SMP FPN 与背景差分、亚像素配准和 IoU ≥ 0.50 目标级匹配。复跑 `aperture-01` 的三种版本，观察、掩膜、参考和元数据哈希一致。72 段信噪比偏差均小于 0.1 dB。独立复算核对了 4,320 条逐帧检测结果、36 组条件汇总、27 项配对召回或虚警差和 18 项固定轮廓召回。[协议](../../runs/aperture-study/protocol.json) · [数据清单](../../runs/aperture-study/dataset/manifest.csv) · [数据验收](../../runs/aperture-study/dataset/validation.json) · [独立复算](../../runs/aperture-study/prediction_audit.json)
 
 ## 成像与检测结果
 

@@ -1,4 +1,4 @@
-# Phase 4 / Step 2：5 通道因果时序 U-Net 评测报告
+# 5 通道因果时序 U-Net 评测报告
 
 > 权重：`runs\unet_causal_v2\weights\unet_temporal_causal.pt` · best_epoch=11 · 耗时=309.6s · 推理=102.5 ms/帧
 
