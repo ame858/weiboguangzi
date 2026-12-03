@@ -22,6 +22,12 @@ from torch import nn
 from torch.nn import functional as F
 from torchvision.ops import nms
 
+from videosar.gpu_ops import (
+    affine_stack_to_rgb_pair_torch,
+    build_base_pixel_grid,
+    resolve_torch_device,
+    warp_affine_batch_torch,
+)
 from videosar.metrics import BoxDetection
 from videosar.snl_causal import TrackFilter
 
@@ -56,6 +62,7 @@ class CausalAffineStack:
         use_affine: bool = True,
         max_corners: int = 600,
         min_inliers: int = 12,
+        device: Optional[str | torch.device] = None,
     ) -> None:
         self.lags = tuple(int(k) for k in lags)
         if not self.lags or any(k < 1 for k in self.lags):
@@ -64,18 +71,23 @@ class CausalAffineStack:
         self.max_corners = int(max_corners)
         self.min_inliers = int(min_inliers)
         self.max_lag = max(self.lags)
+        self.device: Optional[torch.device] = resolve_torch_device(device) if device is not None else None
         self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         self._frames: deque[np.ndarray] = deque(maxlen=self.max_lag + 1)
+        self._frames_t: deque[torch.Tensor] = deque(maxlen=self.max_lag + 1)
         self._steps: deque[np.ndarray] = deque(maxlen=self.max_lag)
         self._prev_eq: Optional[np.ndarray] = None
         self._prev_pts: Optional[np.ndarray] = None
+        self._base_grid_hw3: Optional[torch.Tensor] = None
         self.last_step_matrix: np.ndarray = np.eye(3, dtype=np.float64)
 
     def reset(self) -> None:
         self._frames.clear()
+        self._frames_t.clear()
         self._steps.clear()
         self._prev_eq = None
         self._prev_pts = None
+        self._base_grid_hw3 = None
         self.last_step_matrix = np.eye(3, dtype=np.float64)
 
     def _estimate_step(self, prev_eq: np.ndarray, cur_eq: np.ndarray) -> np.ndarray:
@@ -120,8 +132,7 @@ class CausalAffineStack:
         step[:2, :] = mat
         return step
 
-    def push(self, frame: np.ndarray) -> np.ndarray:
-        """Append one causal frame and return ``(1 + len(lags), H, W)`` float32 in ``[0, 1]``."""
+    def _step_and_matrices(self, frame: np.ndarray) -> Tuple[np.ndarray, int, int, int, Dict[int, np.ndarray], Optional[np.ndarray]]:
         u8 = _frame_to_u8(frame)
         h, w = u8.shape
         step = np.eye(3, dtype=np.float64)
@@ -138,50 +149,115 @@ class CausalAffineStack:
                 minDistance=12,
                 blockSize=7,
             )
-        elif self._frames:
+        elif self._frames or self._frames_t:
             self._steps.append(step)
         self.last_step_matrix = step.copy()
 
-        self._frames.append(u8)
-        cur_f = u8.astype(np.float32) * (1.0 / 255.0)
-        channels: List[np.ndarray] = [cur_f]
-
-        n_hist = len(self._frames) - 1  # number of available past frames
-        if n_hist == 0:
-            for _ in self.lags:
-                channels.append(cur_f.copy())
-            return np.stack(channels, axis=0)
-
-        # Compose step transforms backward: M(t-k -> t) = M_{t} @ ... @ M_{t-k+1}
+        n_hist = max(len(self._frames), len(self._frames_t))
         wanted = set(self.lags)
-        aligned_by_lag: Dict[int, np.ndarray] = {}
+        mats_by_lag: Dict[int, np.ndarray] = {}
         acc = np.eye(3, dtype=np.float64)
         max_avail = min(self.max_lag, n_hist)
         for k in range(1, max_avail + 1):
             acc = acc @ self._steps[-k]
             if k in wanted:
-                past_f = self._frames[-1 - k].astype(np.float32) * (1.0 / 255.0)
-                if np.allclose(acc[:2, :], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], atol=1e-4):
-                    aligned_by_lag[k] = past_f
+                mats_by_lag[k] = acc[:2, :].copy()
+        oldest_mat = acc[:2, :].copy() if len(mats_by_lag) < len(self.lags) and n_hist > 0 else None
+        return u8, h, w, n_hist, mats_by_lag, oldest_mat
+
+    def push_tensor(self, frame: np.ndarray) -> torch.Tensor:
+        """Append one causal frame and return ``(1 + len(lags), H, W)`` float32 tensor on ``self.device``."""
+        dev = self.device if self.device is not None else resolve_torch_device("auto")
+        u8, h, w, n_hist, mats_by_lag, oldest_mat = self._step_and_matrices(frame)
+        cur_t = torch.from_numpy(u8).to(device=dev, dtype=torch.float32) * (1.0 / 255.0)
+        self._frames_t.append(cur_t)
+
+        if n_hist == 0:
+            return cur_t.unsqueeze(0).expand(1 + len(self.lags), -1, -1).contiguous()
+
+        if self._base_grid_hw3 is None or self._base_grid_hw3.device != dev or self._base_grid_hw3.shape[:2] != (h, w):
+            self._base_grid_hw3 = build_base_pixel_grid(h, w, dev, dtype=torch.float32)
+
+        warp_srcs: List[torch.Tensor] = []
+        warp_mats: List[np.ndarray] = []
+        lag_lookup: Dict[int, torch.Tensor] = {}
+        warp_targets: List[int] = []
+
+        for k, mat in mats_by_lag.items():
+            src_t = self._frames_t[-1 - k]
+            if np.allclose(mat, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], atol=1e-4):
+                lag_lookup[k] = src_t
+            else:
+                warp_srcs.append(src_t)
+                warp_mats.append(mat)
+                warp_targets.append(k)
+
+        need_oldest = oldest_mat is not None and len(mats_by_lag) < len(self.lags)
+        oldest_from_lag: Optional[int] = None
+        if need_oldest:
+            max_avail = min(self.max_lag, n_hist)
+            if max_avail in mats_by_lag:
+                oldest_from_lag = max_avail
+            else:
+                warp_srcs.append(self._frames_t[0])
+                warp_mats.append(oldest_mat)  # type: ignore[arg-type]
+                warp_targets.append(-1)
+
+        if warp_srcs:
+            src_batch = torch.stack(warp_srcs, dim=0).unsqueeze(1)  # (K, 1, H, W)
+            mat_batch = np.asarray(warp_mats, dtype=np.float32)
+            warped = warp_affine_batch_torch(src_batch, mat_batch, base_grid_hw3=self._base_grid_hw3).squeeze(1)
+            for idx, key in enumerate(warp_targets):
+                if key == -1:
+                    lag_lookup[-1] = warped[idx]
                 else:
-                    aligned_by_lag[k] = cv2.warpAffine(
-                        past_f,
-                        acc[:2, :],
-                        (w, h),
-                        flags=cv2.INTER_LINEAR,
-                        borderMode=cv2.BORDER_REPLICATE,
-                    )
+                    lag_lookup[key] = warped[idx]
+
+        oldest_t = lag_lookup.get(oldest_from_lag, lag_lookup.get(-1)) if need_oldest else None
+        out_chans = [cur_t]
+        for lag in self.lags:
+            out_chans.append(lag_lookup.get(lag, oldest_t))  # type: ignore[arg-type]
+        return torch.stack(out_chans, dim=0)
+
+    def push(self, frame: np.ndarray) -> np.ndarray:
+        """Append one causal frame and return ``(1 + len(lags), H, W)`` float32 in ``[0, 1]``."""
+        if self.device is not None:
+            return self.push_tensor(frame).cpu().numpy()
+
+        u8, h, w, n_hist, mats_by_lag, oldest_mat = self._step_and_matrices(frame)
+        self._frames.append(u8)
+        cur_f = u8.astype(np.float32) * (1.0 / 255.0)
+        channels: List[np.ndarray] = [cur_f]
+
+        if n_hist == 0:
+            for _ in self.lags:
+                channels.append(cur_f.copy())
+            return np.stack(channels, axis=0)
+
+        aligned_by_lag: Dict[int, np.ndarray] = {}
+        for k, mat in mats_by_lag.items():
+            past_f = self._frames[-1 - k].astype(np.float32) * (1.0 / 255.0)
+            if np.allclose(mat, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], atol=1e-4):
+                aligned_by_lag[k] = past_f
+            else:
+                aligned_by_lag[k] = cv2.warpAffine(
+                    past_f,
+                    mat,
+                    (w, h),
+                    flags=cv2.INTER_LINEAR,
+                    borderMode=cv2.BORDER_REPLICATE,
+                )
 
         oldest_aligned = None
         if len(aligned_by_lag) < len(self.lags):
-            # Cold start before lag=30 is filled: align earliest available frame
+            max_avail = min(self.max_lag, n_hist)
             if max_avail in aligned_by_lag:
                 oldest_aligned = aligned_by_lag[max_avail]
             else:
                 past_f = self._frames[0].astype(np.float32) * (1.0 / 255.0)
                 oldest_aligned = cv2.warpAffine(
                     past_f,
-                    acc[:2, :],
+                    oldest_mat,  # type: ignore[arg-type]
                     (w, h),
                     flags=cv2.INTER_LINEAR,
                     borderMode=cv2.BORDER_REPLICATE,
@@ -705,12 +781,18 @@ def predict_center_map_and_boxes(
     occupancy_power: float = 0.0,
     max_candidates: int = 256,
 ) -> Tuple[np.ndarray, np.ndarray, torch.Tensor]:
-    """Run forward (+ optional contrast-gain fusion), returning boxes, scores, and fused map."""
+    """Run batched forward (+ optional contrast-gain fusion) with AMP on CUDA."""
+    use_amp = stack_tensor.device.type == "cuda"
+    has_gain = bool(contrast_gain and contrast_gain > 0.0 and abs(contrast_gain - 1.0) > 1e-3)
     with torch.inference_mode():
-        views = [model(stack_tensor)]
-        if contrast_gain and contrast_gain > 0.0 and abs(contrast_gain - 1.0) > 1e-3:
-            views.append(model(local_gain_view(stack_tensor, float(contrast_gain))))
-        fused = fuse_center_maps(views)[0] if len(views) > 1 else views[0][0]
+        if has_gain:
+            batch_in = torch.cat((stack_tensor, local_gain_view(stack_tensor, float(contrast_gain))), dim=0)
+            with torch.amp.autocast("cuda", enabled=use_amp):
+                raw_out = model(batch_in).float()
+            fused = fuse_center_maps([raw_out[0:1], raw_out[1:2]])[0]
+        else:
+            with torch.amp.autocast("cuda", enabled=use_amp):
+                fused = model(stack_tensor).float()[0]
         boxes, scores = decode_center_map(
             model,
             fused,
@@ -832,47 +914,60 @@ def _wbf_single_frame(
     items: List[Tuple[float, int, np.ndarray]] = []
     for m_idx, ((boxes, scores), mw) in enumerate(zip(sources, weights, strict=True)):
         w_f = float(mw)
-        if w_f <= 0.0:
+        if w_f <= 0.0 or len(boxes) == 0:
             continue
+        ws_arr = np.asarray(scores, dtype=np.float32) * w_f
         for i in range(len(boxes)):
-            ws = float(scores[i]) * w_f
-            if ws > 0.0:
-                items.append((ws, m_idx, boxes[i]))
+            if ws_arr[i] > 0.0:
+                items.append((float(ws_arr[i]), m_idx, boxes[i]))
     if not items:
         return np.empty((0, 4), dtype=np.float32), np.empty(0, dtype=np.float32)
     items.sort(reverse=True, key=lambda x: x[0])
-    clusters: List[list] = []
+
+    n_items = len(items)
+    rep_boxes = np.empty((n_items, 4), dtype=np.float32)
+    rep_areas = np.empty(n_items, dtype=np.float32)
+    weighted_sum = np.empty((n_items, 4), dtype=np.float32)
+    weight_tot = np.empty(n_items, dtype=np.float32)
+    score_tot = np.empty(n_items, dtype=np.float32)
+    cluster_models: List[set[int]] = []
+    n_cl = 0
+
     for ws, m_idx, box in items:
-        best_c, best_iou = -1, 0.0
         b_area = max(0.0, float(box[2] - box[0])) * max(0.0, float(box[3] - box[1]))
-        for ci, cl in enumerate(clusters):
-            rep = cl[3]
-            ix1 = max(float(box[0]), float(rep[0]))
-            iy1 = max(float(box[1]), float(rep[1]))
-            ix2 = min(float(box[2]), float(rep[2]))
-            iy2 = min(float(box[3]), float(rep[3]))
-            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
-            if inter <= 0.0:
-                continue
-            r_area = max(0.0, float(rep[2] - rep[0])) * max(0.0, float(rep[3] - rep[1]))
-            iou = inter / max(b_area + r_area - inter, 1e-6)
-            if iou >= iou_thr and iou > best_iou:
-                best_iou = iou
-                best_c = ci
+        best_c = -1
+        if n_cl > 0 and b_area > 0.0:
+            reps = rep_boxes[:n_cl]
+            ix1 = np.maximum(box[0], reps[:, 0])
+            iy1 = np.maximum(box[1], reps[:, 1])
+            ix2 = np.minimum(box[2], reps[:, 2])
+            iy2 = np.minimum(box[3], reps[:, 3])
+            inter = np.maximum(0.0, ix2 - ix1) * np.maximum(0.0, iy2 - iy1)
+            ious = inter / np.maximum(b_area + rep_areas[:n_cl] - inter, 1e-6)
+            cand_idx = int(np.argmax(ious))
+            if ious[cand_idx] >= iou_thr:
+                best_c = cand_idx
         if best_c >= 0:
-            cl = clusters[best_c]
-            cl[0] = cl[0] + ws * box
-            cl[1] += ws
-            if m_idx not in cl[2]:
-                cl[4] += ws
-                cl[2].add(m_idx)
-            cl[3] = cl[0] / cl[1]
+            weighted_sum[best_c] += ws * box
+            weight_tot[best_c] += ws
+            if m_idx not in cluster_models[best_c]:
+                score_tot[best_c] += ws
+                cluster_models[best_c].add(m_idx)
+            new_rep = weighted_sum[best_c] / weight_tot[best_c]
+            rep_boxes[best_c] = new_rep
+            rep_areas[best_c] = max(0.0, float(new_rep[2] - new_rep[0])) * max(0.0, float(new_rep[3] - new_rep[1]))
         else:
-            clusters.append([ws * box.copy(), ws, {m_idx}, box.copy(), ws])
+            weighted_sum[n_cl] = ws * box
+            weight_tot[n_cl] = ws
+            score_tot[n_cl] = ws
+            rep_boxes[n_cl] = box
+            rep_areas[n_cl] = b_area
+            cluster_models.append({m_idx})
+            n_cl += 1
 
     w_sum = max(float(sum(weights)), 1e-6)
-    out_b = np.asarray([c[3] for c in clusters], dtype=np.float32)
-    out_s = np.asarray([c[4] / w_sum for c in clusters], dtype=np.float32)
+    out_b = rep_boxes[:n_cl]
+    out_s = score_tot[:n_cl] / w_sum
     kept = nms(torch.from_numpy(out_b), torch.from_numpy(out_s), float(nms_iou)).numpy()
     return out_b[kept], out_s[kept]
 
@@ -885,13 +980,24 @@ def _yolo_tta_predict(
     use_tta: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    r1 = model.predict(bgr, imgsz=imgsz, conf=0.02, iou=0.45, verbose=False, device=device_str)[0]
+    if not use_tta:
+        r1 = model.predict(bgr, imgsz=imgsz, conf=0.02, iou=0.45, verbose=False, device=device_str)[0]
+        b1 = r1.boxes.xyxy.cpu().numpy() if len(r1.boxes) else np.empty((0, 4), dtype=np.float32)
+        s1 = r1.boxes.conf.cpu().numpy() if len(r1.boxes) else np.empty(0, dtype=np.float32)
+        return b1, s1
+
+    w = rgb.shape[1]
+    res = model.predict(
+        [bgr, np.ascontiguousarray(bgr[:, ::-1])],
+        imgsz=imgsz,
+        conf=0.02,
+        iou=0.45,
+        verbose=False,
+        device=device_str,
+    )
+    r1, r2 = res[0], res[1]
     b1 = r1.boxes.xyxy.cpu().numpy() if len(r1.boxes) else np.empty((0, 4), dtype=np.float32)
     s1 = r1.boxes.conf.cpu().numpy() if len(r1.boxes) else np.empty(0, dtype=np.float32)
-    if not use_tta:
-        return b1, s1
-    w = rgb.shape[1]
-    r2 = model.predict(bgr[:, ::-1], imgsz=imgsz, conf=0.02, iou=0.45, verbose=False, device=device_str)[0]
     b2 = r2.boxes.xyxy.cpu().numpy() if len(r2.boxes) else np.empty((0, 4), dtype=np.float32)
     s2 = r2.boxes.conf.cpu().numpy() if len(r2.boxes) else np.empty(0, dtype=np.float32)
     if len(b2):
@@ -1044,7 +1150,24 @@ class CausalAffineTBDTracker:
         return matched_tr, matched_det
 
     @staticmethod
-    def _box_shadow_cues(stack: Optional[np.ndarray], box: np.ndarray) -> Tuple[float, float]:
+    def _box_shadow_cues(
+        stack: Optional[np.ndarray],
+        box: np.ndarray,
+        shadow_maps: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    ) -> Tuple[float, float]:
+        if shadow_maps is not None:
+            long_def_map, fast_def_map = shadow_maps
+            h_img, w_img = long_def_map.shape
+            x0 = max(0, int(np.floor(box[0])))
+            y0 = max(0, int(np.floor(box[1])))
+            x1 = min(w_img, int(np.ceil(box[2])))
+            y1 = min(h_img, int(np.ceil(box[3])))
+            if x1 <= x0 or y1 <= y0:
+                return 0.0, 0.0
+            return (
+                float(np.percentile(long_def_map[y0:y1, x0:x1], 75)),
+                float(np.percentile(fast_def_map[y0:y1, x0:x1], 75)),
+            )
         if stack is None or stack.ndim != 3 or stack.shape[0] < 4:
             return 0.0, 0.0
         _, h_img, w_img = stack.shape
@@ -1070,6 +1193,7 @@ class CausalAffineTBDTracker:
         r2: np.ndarray,
         tr2: np.ndarray,
         stack: Optional[np.ndarray],
+        shadow_maps: Optional[Tuple[np.ndarray, np.ndarray]] = None,
     ) -> None:
         cx = 0.5 * float(box[0] + box[2])
         cy = 0.5 * float(box[1] + box[3])
@@ -1100,7 +1224,7 @@ class CausalAffineTBDTracker:
         tr["last_obs_warped"] = np.array([cx, cy], dtype=np.float64)
         tr["raw_box"] = box.copy()
         tr["raw_score"] = float(score)
-        tr["phys"] = self._box_shadow_cues(stack, box)
+        tr["phys"] = self._box_shadow_cues(stack, box, shadow_maps=shadow_maps)
         tr["ema_score"] = 0.55 * tr["ema_score"] + 0.45 * float(score)
         tr["hits"] += 1
         tr["age"] = 0
@@ -1114,13 +1238,14 @@ class CausalAffineTBDTracker:
         model: Optional[RadarCenterNet],
         height: int,
         width: int,
+        shadow_maps: Optional[Tuple[np.ndarray, np.ndarray]] = None,
     ) -> Optional[Tuple[np.ndarray, float]]:
         kc = tr["mean"][:4]
         cx, cy, bw, bh = float(kc[0]), float(kc[1]), float(kc[2]), float(kc[3])
         pred_box = np.array([cx - 0.5 * bw, cy - 0.5 * bh, cx + 0.5 * bw, cy + 0.5 * bh], dtype=np.float64)
         if not self.tbd_probe or center_map is None or model is None:
-            if stack is not None:
-                ld, fd = self._box_shadow_cues(stack, pred_box)
+            if stack is not None or shadow_maps is not None:
+                ld, fd = self._box_shadow_cues(stack, pred_box, shadow_maps=shadow_maps)
                 if ld < 0.02 and fd < 0.015:
                     return None
             return pred_box, float(tr["ema_score"] * (0.70 ** tr["age"]))
@@ -1142,7 +1267,7 @@ class CausalAffineTBDTracker:
         px, py = x0 + ix, y0 + iy
 
         pred_box = np.array([cx - 0.5 * bw, cy - 0.5 * bh, cx + 0.5 * bw, cy + 0.5 * bh], dtype=np.float64)
-        _, fd = self._box_shadow_cues(stack, pred_box)
+        _, fd = self._box_shadow_cues(stack, pred_box, shadow_maps=shadow_maps)
         if hm_peak < 0.03 and fd < 0.025:
             return None
 
@@ -1181,6 +1306,7 @@ class CausalAffineTBDTracker:
         width: int,
         *,
         stack: Optional[np.ndarray] = None,
+        shadow_maps: Optional[Tuple[np.ndarray, np.ndarray]] = None,
         center_map: Optional[torch.Tensor] = None,
         model: Optional[RadarCenterNet] = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1190,13 +1316,28 @@ class CausalAffineTBDTracker:
         scale = float(np.hypot(r2[0, 0], r2[1, 0]))
         self._warp_and_predict(r2, tr2, scale)
 
+        if shadow_maps is None and stack is not None and stack.ndim == 3 and stack.shape[0] >= 4:
+            cur_2d = stack[0]
+            shadow_maps = (
+                (np.quantile(stack[3:], 0.75, axis=0) - cur_2d).astype(np.float32),
+                (np.median(stack[1:4], axis=0) - cur_2d).astype(np.float32),
+            )
+
         keep = scores >= self.cand_min
         cand_boxes = np.asarray(boxes[keep], dtype=np.float64)
         cand_scores = np.asarray(scores[keep], dtype=np.float64)
         matched_tr, matched_det = self._associate(cand_boxes, cand_scores)
 
         for ti, dj in matched_det.items():
-            self._update_matched(self._tracks[ti], cand_boxes[dj], float(cand_scores[dj]), r2, tr2, stack)
+            self._update_matched(
+                self._tracks[ti],
+                cand_boxes[dj],
+                float(cand_scores[dj]),
+                r2,
+                tr2,
+                stack,
+                shadow_maps=shadow_maps,
+            )
 
         for ti, tr in enumerate(self._tracks):
             if ti not in matched_tr:
@@ -1224,7 +1365,7 @@ class CausalAffineTBDTracker:
                     "vel_cos_ema": 0.5,
                     "raw_box": box.copy(),
                     "raw_score": sc,
-                    "phys": self._box_shadow_cues(stack, box),
+                    "phys": self._box_shadow_cues(stack, box, shadow_maps=shadow_maps),
                     "ema_score": sc,
                     "hits": 1,
                     "age": 0,
@@ -1259,7 +1400,15 @@ class CausalAffineTBDTracker:
                     continue
                 b = self._apply_box_refinement(tr, tr["raw_box"], apply_smooth=True)
             elif self.coast_frames > 0 and tr["age"] <= self.coast_frames and tr["hits"] >= 3 and is_moving:
-                probed = self._probe_coasting(tr, stack, center_map, model, height, width)
+                probed = self._probe_coasting(
+                    tr,
+                    stack,
+                    center_map,
+                    model,
+                    height,
+                    width,
+                    shadow_maps=shadow_maps,
+                )
                 if probed is None:
                     continue
                 b_raw, score = probed
@@ -1374,7 +1523,7 @@ class RadarCenterCausalDetector:
         arr = np.asarray(frames)
         if arr.ndim != 3:
             raise ValueError(f"Expected (T, H, W) sequence, got {arr.shape}")
-        aligner = CausalAffineStack(lags=self.lags, use_affine=self.use_affine)
+        aligner = CausalAffineStack(lags=self.lags, use_affine=self.use_affine, device=self.device)
         tbd_tracker = None
         tracker = None
         if self.tbd_enabled:
@@ -1418,8 +1567,8 @@ class RadarCenterCausalDetector:
         dev_str = "0" if self.device.type == "cuda" else "cpu"
         results: List[List[BoxDetection]] = []
         for t in range(t_len):
-            stack = aligner.push(arr[t])
-            tensor = torch.from_numpy(stack[None]).to(self.device)
+            stack_t = aligner.push_tensor(arr[t])
+            tensor = stack_t.unsqueeze(0)
             bc, sc, fused_map = predict_center_map_and_boxes(
                 self.model,
                 tensor,
@@ -1430,25 +1579,31 @@ class RadarCenterCausalDetector:
                 nms_iou=self.nms_iou,
                 occupancy_power=self.occupancy_power,
             )
+            rgb_u, rgb_s, shadow_maps = affine_stack_to_rgb_pair_torch(
+                stack_t,
+                need_unsigned=(use_fusion and self.yolo_aff is not None),
+                need_signed=(use_fusion and self.yolo_sig is not None),
+                return_shadow_maps=(tbd_tracker is not None),
+            )
             if use_fusion:
                 srcs: List[Tuple[np.ndarray, np.ndarray]] = []
                 wts: List[float] = []
-                if self.yolo_aff is not None:
+                if self.yolo_aff is not None and rgb_u is not None:
                     srcs.append(
                         _yolo_tta_predict(
                             self.yolo_aff,
-                            affine_stack_to_rgb(stack, signed=False),
+                            rgb_u,
                             self.yolo_imgsz,
                             dev_str,
                             use_tta=self.yolo_tta,
                         )
                     )
                     wts.append(self.wbf_weights[0])
-                if self.yolo_sig is not None:
+                if self.yolo_sig is not None and rgb_s is not None:
                     srcs.append(
                         _yolo_tta_predict(
                             self.yolo_sig,
-                            affine_stack_to_rgb(stack, signed=True),
+                            rgb_s,
                             self.yolo_imgsz,
                             dev_str,
                             use_tta=self.yolo_tta,
@@ -1468,7 +1623,7 @@ class RadarCenterCausalDetector:
                     scores,
                     h,
                     w,
-                    stack=stack,
+                    shadow_maps=shadow_maps,
                     center_map=fused_map,
                     model=self.model,
                 )

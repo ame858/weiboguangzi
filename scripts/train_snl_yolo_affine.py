@@ -73,7 +73,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-root", type=Path, default=Path("data/snl_v2_aligned"))
     parser.add_argument("--out-dir", type=Path, default=Path("runs/snl_yolo_v2"))
-    parser.add_argument("--cache-path", type=Path, default=Path("runs/snl_center_v2/cache_train_1_520_affine.npy"))
+    parser.add_argument("--cache-path", type=Path, default=None)
     parser.add_argument("--train-start", type=int, default=150)
     parser.add_argument("--epochs", type=int, default=36)
     parser.add_argument("--imgsz", type=int, default=800)
@@ -95,7 +95,13 @@ def main() -> int:
     seq_tr = ds_train.sequences[0]
     seq_val = ds_val.sequences[0]
 
-    train_stack = np.load(args.cache_path, mmap_mode="r", allow_pickle=False)
+    if args.cache_path is not None and args.cache_path.is_file():
+        train_stack = np.load(args.cache_path, mmap_mode="r", allow_pickle=False)
+        train_is_u8 = train_stack.dtype == np.uint8
+    else:
+        tr_frames = np.stack([cv2.imread(str(p), cv2.IMREAD_GRAYSCALE) for p in seq_tr.frame_paths], axis=0)
+        train_stack = extract_causal_affine_stack(tr_frames, lags=ALIGNED_LAGS, use_affine=True)
+        train_is_u8 = False
     val_frames = np.stack([cv2.imread(str(p), cv2.IMREAD_GRAYSCALE) for p in seq_val.frame_paths], axis=0)
     val_stack = extract_causal_affine_stack(val_frames, lags=ALIGNED_LAGS, use_affine=True)
 
@@ -108,7 +114,8 @@ def main() -> int:
 
     t0 = time.perf_counter()
     for fid in range(args.train_start, len(train_stack) + 1):
-        rgb = affine_stack_to_rgb(train_stack[fid - 1].astype(np.float32) * (1.0 / 255.0), signed=args.signed)
+        st_f = train_stack[fid - 1].astype(np.float32) * (1.0 / 255.0) if train_is_u8 else train_stack[fid - 1]
+        rgb = affine_stack_to_rgb(st_f, signed=args.signed)
         gts = seq_tr.annotations_by_frame.get(fid, [])
         boxes = np.asarray([[g.x1, g.y1, g.x2, g.y2] for g in gts], dtype=np.float32).reshape(-1, 4)
         _write_yolo_sample(ds_dir / "images/train", ds_dir / "labels/train", f"tr_{fid:04d}", rgb, boxes)

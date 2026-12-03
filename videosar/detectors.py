@@ -509,6 +509,7 @@ class SPDCausalSegDetector(CausalShadowDetector):
         max_area: int = 1600,
         batch_size: int = 8,
         confirm_motion: Optional[bool] = None,
+        use_gpu_ops: bool = True,
         device: str = "auto",
     ) -> None:
         default_p3 = REPO_ROOT / "runs" / "spd_unet_p3" / "weights" / "spd_unet_causal.json"
@@ -523,6 +524,7 @@ class SPDCausalSegDetector(CausalShadowDetector):
         self.batch_size = int(batch_size)
         env_confirm = os.environ.get("VIDEOSAR_SPD_CONFIRM")
         self.confirm_motion = (env_confirm != "0") if confirm_motion is None else bool(confirm_motion)
+        self.use_gpu_ops = bool(use_gpu_ops)
         self.device = device
         self._model = None
         self._settings = None
@@ -553,17 +555,34 @@ class SPDCausalSegDetector(CausalShadowDetector):
     ) -> Tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray], dict]:
         import torch
         import torch.nn.functional as F
+        from videosar.gpu_ops import extract_causal_multiscale_features_torch
         from videosar.spd_seg import extract_causal_multiscale_features, normalize_features
 
         model, settings = self._get_model()
-        feats = extract_causal_multiscale_features(
-            frames,
-            register=bool(settings.get("register", True)),
-            bg_window=int(settings.get("bg_window", 15)),
-            lags=tuple(settings.get("lags", (1, 3, 5))),
-        )
-        feats_n = normalize_features(feats, settings["mean"], settings["std"])
-        n_frames, _, h, w = feats_n.shape
+        use_amp = str(self._resolved_device).startswith("cuda")
+        use_gpu = self.use_gpu_ops and use_amp
+        if use_gpu:
+            feats_t = extract_causal_multiscale_features_torch(
+                frames,
+                register=bool(settings.get("register", True)),
+                bg_window=int(settings.get("bg_window", 15)),
+                lags=tuple(settings.get("lags", (1, 3, 5))),
+                device=self._resolved_device,
+            )
+            mean_t = torch.tensor(settings["mean"], device=self._resolved_device, dtype=torch.float32).view(1, -1, 1, 1)
+            std_t = torch.tensor(settings["std"], device=self._resolved_device, dtype=torch.float32).view(1, -1, 1, 1).clamp_min(1e-4)
+            feats_t = (feats_t - mean_t) / std_t
+            n_frames, _, h, w = feats_t.shape
+        else:
+            feats = extract_causal_multiscale_features(
+                frames,
+                register=bool(settings.get("register", True)),
+                bg_window=int(settings.get("bg_window", 15)),
+                lags=tuple(settings.get("lags", (1, 3, 5))),
+            )
+            feats_n = normalize_features(feats, settings["mean"], settings["std"])
+            n_frames, _, h, w = feats_n.shape
+
         mask_probs = np.zeros((n_frames, h, w), dtype=np.float32)
         has_center = bool(settings.get("center_head", True))
         has_wh = bool(settings.get("box_wh_head", False))
@@ -572,11 +591,10 @@ class SPDCausalSegDetector(CausalShadowDetector):
         box_wh = np.zeros((n_frames, 2, h, w), dtype=np.float32) if has_wh else None
         box_offsets = np.zeros((n_frames, 2, h, w), dtype=np.float32) if has_off else None
 
-        eff_bs = min(self.batch_size, 2) if max(h, w) > 384 else self.batch_size
-        use_amp = str(self._resolved_device).startswith("cuda")
+        eff_bs = min(self.batch_size, 4) if max(h, w) > 384 else self.batch_size
         with torch.inference_mode():
             for i in range(0, n_frames, eff_bs):
-                xb = torch.from_numpy(feats_n[i : i + eff_bs]).to(self._resolved_device)
+                xb = feats_t[i : i + eff_bs] if use_gpu else torch.from_numpy(feats_n[i : i + eff_bs]).to(self._resolved_device)
                 with torch.amp.autocast("cuda", enabled=use_amp):
                     out = model(xb)
                 mask_probs[i : i + eff_bs] = out[:, 0].sigmoid().float().cpu().numpy()
@@ -744,13 +762,15 @@ class CausalAffineTBDWrapper(CausalShadowDetector):
 
     def predict_sequence(self, frames: np.ndarray) -> List[List[BoxDetection]]:
         from videosar.center_causal import CausalAffineStack, CausalAffineTBDTracker
+        from videosar.gpu_ops import affine_stack_to_rgb_pair_torch, resolve_torch_device
 
         arr = np.asarray(frames)
         if arr.ndim != 3:
             raise ValueError(f"Expected (T, H, W) sequence, got {arr.shape}")
         t_len, height, width = arr.shape
         raw_per_frame = self.base_detector.predict_sequence(arr)
-        aligner = CausalAffineStack(lags=(1, 3, 6, 12), use_affine=self.use_affine)
+        dev = resolve_torch_device(getattr(self.base_detector, "_resolved_device", getattr(self.base_detector, "device", "auto")))
+        aligner = CausalAffineStack(lags=(1, 3, 6, 12), use_affine=self.use_affine, device=dev)
         tracker = CausalAffineTBDTracker(
             cand_min=self.cand_min,
             out_thresh=self.out_thresh,
@@ -764,7 +784,7 @@ class CausalAffineTBDWrapper(CausalShadowDetector):
         )
         results: List[List[BoxDetection]] = []
         for t in range(t_len):
-            stack = aligner.push(arr[t])
+            stack_t = aligner.push_tensor(arr[t])
             fdets = raw_per_frame[t] if t < len(raw_per_frame) else []
             if fdets:
                 boxes = np.asarray([d.as_xyxy() for d in fdets], dtype=np.float32)
@@ -772,13 +792,16 @@ class CausalAffineTBDWrapper(CausalShadowDetector):
             else:
                 boxes = np.empty((0, 4), dtype=np.float32)
                 scores = np.empty(0, dtype=np.float32)
+            _, _, shadow_maps = affine_stack_to_rgb_pair_torch(
+                stack_t, need_unsigned=False, need_signed=False, return_shadow_maps=True
+            )
             ob, os_arr, tids = tracker.update(
                 aligner.last_step_matrix,
                 boxes,
                 scores,
                 height,
                 width,
-                stack=stack,
+                shadow_maps=shadow_maps,
             )
             frame_id = t + 1
             results.append(

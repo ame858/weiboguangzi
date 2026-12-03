@@ -876,6 +876,93 @@ class TestDetectorRegistry(unittest.TestCase):
                 scores_moving.append(float(os_arr[0]))
         self.assertGreater(scores_moving[-1], scores_static[-1] * 2.0)
 
+    def test_pydantic_runtime_pipeline_config_yaml_and_guards(self) -> None:
+        from pydantic import ValidationError
+        from videosar.schema import RuntimePipelineConfig
+
+        default_yaml = Path(__file__).resolve().parents[1] / "configs" / "p0_default.yaml"
+        loaded = RuntimePipelineConfig.load(default_yaml)
+        self.assertEqual(loaded.detector.name, "radar_center_tbd")
+        self.assertTrue(loaded.detector.use_gpu_ops)
+        legacy = loaded.to_legacy_config()
+        self.assertEqual(legacy.dataset.snl_guard_gap_frames, 16)
+        self.assertFalse(legacy.evaluation.allow_mixed_synthetic_real)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            saved_p = loaded.save(Path(tmp) / "roundtrip.yaml")
+            reloaded = RuntimePipelineConfig.load(saved_p)
+            self.assertEqual(reloaded.model_dump(), loaded.model_dump())
+
+        with self.assertRaises(ValidationError):
+            RuntimePipelineConfig.model_validate({"evaluation": {"allow_mixed_synthetic_real": True}})
+        with self.assertRaises(ValidationError):
+            RuntimePipelineConfig.model_validate({"simulation": {"height": 96, "width": 64}})
+        with self.assertRaises(ValidationError):
+            RuntimePipelineConfig.model_validate({"unknown_top_level_key": 123})
+
+    def test_gpu_ops_multiscale_features_parity_and_causality(self) -> None:
+        import torch
+        from videosar.gpu_ops import extract_causal_multiscale_features_torch
+
+        rng = np.random.default_rng(2026)
+        frames_a = rng.integers(50, 180, size=(12, 64, 64), dtype=np.uint8)
+        frames_a[4, 24:32, 20:28] = 12
+        frames_b = frames_a.copy()
+        frames_b[8:] = 235
+
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        cpu_f = extract_causal_multiscale_features(frames_a, register=True)
+        gpu_a = extract_causal_multiscale_features_torch(frames_a, register=True, device=dev).cpu().numpy()
+        gpu_b = extract_causal_multiscale_features_torch(frames_b, register=True, device=dev).cpu().numpy()
+
+        # Strict causality: corrupting frames >= 8 must not affect frames 0..7
+        np.testing.assert_array_equal(gpu_a[:8], gpu_b[:8])
+
+        diff = np.abs(cpu_f - gpu_a)
+        self.assertLess(float(diff.mean()), 1e-4)
+        self.assertLess(float(np.percentile(diff, 99.9)), 1e-3)
+        self.assertLess(float(diff[:, :7].max()), 1e-3)
+
+    def test_gpu_ops_affine_stack_and_rgb_parity_and_causality(self) -> None:
+        import torch
+        from videosar.center_causal import CausalAffineStack, affine_stack_to_rgb
+        from videosar.gpu_ops import affine_stack_to_rgb_pair_torch
+
+        rng = np.random.default_rng(2027)
+        frames_a = rng.integers(40, 200, size=(10, 64, 64), dtype=np.uint8)
+        frames_b = frames_a.copy()
+        frames_b[7:] = 10
+
+        dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        cpu_align = CausalAffineStack(lags=(1, 3, 6), use_affine=True)
+        gpu_align_a = CausalAffineStack(lags=(1, 3, 6), use_affine=True, device=dev)
+        gpu_align_b = CausalAffineStack(lags=(1, 3, 6), use_affine=True, device=dev)
+
+        for t in range(10):
+            s_cpu = cpu_align.push(frames_a[t])
+            st_a = gpu_align_a.push_tensor(frames_a[t])
+            st_b = gpu_align_b.push_tensor(frames_b[t])
+            s_gpu = st_a.cpu().numpy()
+            if t < 7:
+                np.testing.assert_array_equal(s_gpu, st_b.cpu().numpy())
+            self.assertLess(float(np.abs(s_cpu - s_gpu).mean()), 1e-4)
+            self.assertLess(float(np.abs(s_cpu - s_gpu).max()), 5e-3)
+
+        # RGB pair + shadow maps parity on a 7-channel stack
+        stack_7 = rng.random((7, 64, 64), dtype=np.float32)
+        rgb_u_cpu = affine_stack_to_rgb(stack_7, signed=False)
+        rgb_s_cpu = affine_stack_to_rgb(stack_7, signed=True)
+        rgb_u_gpu, rgb_s_gpu, smaps = affine_stack_to_rgb_pair_torch(
+            torch.from_numpy(stack_7).to(dev),
+            need_unsigned=True,
+            need_signed=True,
+            return_shadow_maps=True,
+        )
+        assert rgb_u_gpu is not None and rgb_s_gpu is not None and smaps is not None
+        self.assertLessEqual(float(np.abs(rgb_u_cpu.astype(np.int16) - rgb_u_gpu.astype(np.int16)).mean()), 0.5)
+        self.assertLessEqual(float(np.abs(rgb_s_cpu.astype(np.int16) - rgb_s_gpu.astype(np.int16)).mean()), 0.5)
+        self.assertLess(float(np.abs(smaps[0] - (np.quantile(stack_7[3:], 0.75, axis=0) - stack_7[0])).max()), 1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()

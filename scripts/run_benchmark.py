@@ -28,6 +28,7 @@ from videosar.datasets.snl import SNLDataset
 from videosar.datasets.vsmb import VSMBDataset
 from videosar.detectors import get_detector, list_detectors
 from videosar.experiment import ExperimentRunner
+from videosar.schema import RuntimePipelineConfig
 from videosar.simulation import VideoSARSimulator
 from videosar.tracker import SOTrackTracker, detect_moving_shadows_baseline, interpolate_track_gaps
 from videosar.metrics import BoxDetection, evaluate_kinematics_error, evaluate_pixel_mask_metrics
@@ -116,6 +117,12 @@ def evaluate_real_dataset(dataset, runner: ExperimentRunner, split_prefix: str, 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Video-SAR v2.0 Benchmark & Simulation CLI")
     parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Optional Pydantic YAML/JSON pipeline configuration path.",
+    )
+    parser.add_argument(
         "--mode",
         choices=["smoke", "simulate", "eval-vsmb", "eval-snl"],
         default="smoke",
@@ -136,31 +143,51 @@ def main() -> int:
     parser.add_argument(
         "--detector",
         choices=list_detectors(),
-        default="baseline",
+        default=None,
         help="Causal shadow detector to use for all modes (default: baseline)",
     )
     args = parser.parse_args()
 
-    cfg = VideoSARConfig(
-        experiment_name=f"videosar_{args.mode}",
-        seed=args.seed,
-        output_dir=args.output_dir,
-        mwp=MWPConfig(enabled=args.mwp_enabled),
-        maps=MAPSConfig(enabled=args.maps_enabled or (args.backend == "maps_coherent")),
-        simulation=SimulationConfig(
-            backend=args.backend,
-            height=args.resolution,
-            width=args.resolution,
-            num_frames=args.num_frames,
-            seed=args.seed,
-            background_image_path=args.bg_image,
-        ),
-        dataset=DatasetConfig(root_dir=args.data_root),
-    )
-    cfg.validate()
+    if args.config is not None:
+        pipe_cfg = RuntimePipelineConfig.load(args.config)
+        cfg = pipe_cfg.to_legacy_config()
+        detector_name = args.detector or pipe_cfg.detector.name
+        detector = get_detector(detector_name, **pipe_cfg.detector_kwargs())
+        data_root = pipe_cfg.dataset.root_dir if args.data_root == "data/vsmb" else args.data_root
+        out_dir = pipe_cfg.output_dir if args.output_dir == "outputs/benchmark_run" else args.output_dir
+        seed = pipe_cfg.seed if args.seed == 42 else args.seed
+        mwp_enabled = pipe_cfg.mwp.enabled or args.mwp_enabled
+    else:
+        detector_name = args.detector or "baseline"
+        data_root = args.data_root
+        out_dir = args.output_dir
+        seed = args.seed
+        mwp_enabled = args.mwp_enabled
+        cfg = VideoSARConfig(
+            experiment_name=f"videosar_{args.mode}",
+            seed=seed,
+            output_dir=out_dir,
+            mwp=MWPConfig(enabled=mwp_enabled),
+            maps=MAPSConfig(enabled=args.maps_enabled or (args.backend == "maps_coherent")),
+            simulation=SimulationConfig(
+                backend=args.backend,
+                height=args.resolution,
+                width=args.resolution,
+                num_frames=args.num_frames,
+                seed=seed,
+                background_image_path=args.bg_image,
+            ),
+            dataset=DatasetConfig(root_dir=data_root),
+        )
+        cfg.validate()
+        detector = get_detector(detector_name)
 
+    args.detector = detector_name
+    args.data_root = data_root
+    args.output_dir = out_dir
+    args.seed = seed
+    args.mwp_enabled = mwp_enabled
     runner = ExperimentRunner(cfg, run_dir=args.output_dir)
-    detector = get_detector(args.detector)
 
     if args.mode in {"smoke", "simulate"}:
         sim = VideoSARSimulator(cfg.simulation, cfg.radar, cfg.mwp, cfg.maps)
