@@ -18,9 +18,11 @@
 | `spd_unet_tbd` | 复用 `spd_unet_causal` | 0.35 | 0.0064 | 0.1263 | — | — | — | 3.29 | 0.0212 | — |
 | `radar_center_causal` | SNL 1–520（仿射融合） | 0.07 | 0.0109 | 0.1571 | 0.067 | 0.112 | 0.0841 | 7.80 | **0.0240** | 0.0883 |
 | **`radar_center_tbd`** | 复用 `radar_center_causal` | 0.07 | **0.0193** | **0.1885** | **0.108** | 0.152 | **0.1265** | 6.25 | 0.0205 | **0.1343** |
+| `rot_center_causal`（`0.562M` C4+GRU） | SNL 1–520（D4+SO2+CopyPaste） | 0.22 | 0.0041 | 0.0340 | — | — | — | 10.99 | — | — |
+| `rot_center_tbd`（`0.562M` C4+GRU+TBD） | 复用 `rot_center_causal` | 0.16 | 0.0103 | 0.1187 | 0.044 | 0.090 | 0.0588 | 9.82 | **0.0318** | 0.0735 |
 | `radar_center_synth`（圆周 Sim-to-Real） | 零 SNL 标注（28 段圆周旋转仿真） | — | 0.0016 | 0.0606 | — | — | — | 38.45 | 0.0106 | 0.0261 |
 
-> 补充说明：在 `radar_center_tbd` 上，MOT 指标相比 `radar_center_causal` 为 `IDF1: 0.0066 → 0.0174`、`HOTA: 0.0272 → 0.0313`、`DetA: 0.0508 → 0.0966`；`val 521–600` 区间最高达到 `mAP@0.5 = 0.0804 / mAP@0.3 = 0.3462`。详表见 [snl-center-tbd/REPORT.md](../deliverables/snl-center-tbd/REPORT.md) 与 [unified-tbd-sim2real/REPORT.md](../deliverables/unified-tbd-sim2real/REPORT.md)。
+> 补充说明：在 `radar_center_tbd` 上，MOT 指标相比 `radar_center_causal` 为 `IDF1: 0.0066 → 0.0174`、`HOTA: 0.0272 → 0.0313`、`DetA: 0.0508 → 0.0966`；`val 521–600` 区间最高达到 `mAP@0.5 = 0.0804 / mAP@0.3 = 0.3462`。单阶段 `C4` 等变 `rot_center_tbd` 的 `mAP@0.5` 跨旋转保持率（`test/val`）达 `59.2%`（高于 `radar_center_tbd` 的 `24.0%`），且在低虚警点取得全仓库最高 `Recall@1FA = 0.0318`。详表见 [snl-center-tbd/REPORT.md](../deliverables/snl-center-tbd/REPORT.md)、[p1-rot-center/REPORT.md](../deliverables/p1-rot-center/REPORT.md) 与 [unified-tbd-sim2real/REPORT.md](../deliverables/unified-tbd-sim2real/REPORT.md)。
 
 ---
 

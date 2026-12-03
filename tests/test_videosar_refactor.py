@@ -963,6 +963,56 @@ class TestDetectorRegistry(unittest.TestCase):
         self.assertLessEqual(float(np.abs(rgb_s_cpu.astype(np.int16) - rgb_s_gpu.astype(np.int16)).mean()), 0.5)
         self.assertLess(float(np.abs(smaps[0] - (np.quantile(stack_7[3:], 0.75, axis=0) - stack_7[0])).max()), 1e-4)
 
+    def test_p1_rot_center_c4_equivariance_causality_and_loss(self) -> None:
+        import torch
+        from videosar.rot_center_net import (
+            RotCausalCenterNet,
+            RotCenterCausalDetector,
+            rot_center_nwd_loss,
+            save_rot_center_checkpoint,
+        )
+
+        torch.manual_seed(77)
+        model = RotCausalCenterNet(base_ori_ch=8, use_gru=True).eval()
+        x = torch.rand(1, 7, 64, 64)
+        with torch.inference_mode():
+            y0 = model(x)
+            self.assertEqual(tuple(y0.shape), (1, 6, 32, 32))
+            for k in (1, 2, 3):
+                yk = model(torch.rot90(x, k=k, dims=(-2, -1)))
+                y0_r = torch.rot90(y0[:, 0], k=k, dims=(-2, -1))
+                self.assertLess(float((yk[:, 0] - y0_r).abs().max().item()), 2e-3)
+
+        # Verify NWD + quality-focal loss finiteness & gradient flow
+        model.train()
+        out, _ = model.forward_step(x)
+        loss = rot_center_nwd_loss(model, out, [np.array([[20.0, 22.0, 30.0, 36.0]], dtype=np.float32)], 64, 64)
+        self.assertTrue(math.isfinite(float(loss.detach().item())))
+        loss.backward()
+        self.assertTrue(any(p.grad is not None and float(p.grad.abs().sum().item()) > 0.0 for p in model.parameters()))
+
+        # Verify strict streaming causality (including CausalEgoConvGRU & TBD)
+        rng = np.random.default_rng(78)
+        frames_a = rng.integers(50, 170, size=(10, 64, 64), dtype=np.uint8)
+        frames_a[4, 24:32, 20:28] = 10
+        frames_b = frames_a.copy()
+        frames_b[7:] = 240
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_p = Path(tmp) / "rot.pt"
+            m_p = Path(tmp) / "rot.json"
+            save_rot_center_checkpoint(model.eval(), w_p, m_p, {"threshold": 0.15, "tbd_enabled": False})
+            for tbd_flag in (False, True):
+                det = RotCenterCausalDetector(checkpoint_path=m_p, tbd_enabled=tbd_flag, device="cpu")
+                pa = det.predict_sequence(frames_a)
+                pb = det.predict_sequence(frames_b)
+                self.assertEqual(len(pa), 10)
+                for da, db in zip(pa[:7], pb[:7]):
+                    self.assertEqual(
+                        [(d.x1, d.y1, d.x2, d.y2, d.score) for d in da],
+                        [(d.x1, d.y1, d.x2, d.y2, d.score) for d in db],
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

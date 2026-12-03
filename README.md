@@ -26,6 +26,7 @@
 - **高分辨率小目标框检测与跟踪**：`yolo11_p2_registered`（因果配准 3 通道 + `384×384` 重叠切块 YOLO11s-P2）、`yolo11_p2_tracked`、`yolo11_p2_tbd`
 - **时序分割与中心点检测**：`unet_temporal_causal`（5 通道因果 U-Net）、`spd_unet_causal`（8 通道因果配准 + 无损 SPD-Conv U-Net）、`spd_unet_tbd`
 - **因果仿射稳像融合与 TBD**：`radar_center_causal`（LK-RANSAC 仿射配准 + `tiny_wide RadarCenterNet` + YOLO11s-P2 Affine/Signed WBF 融合）、`radar_center_tbd`（`CausalAffineTBDTracker` 轨迹重打分与滑行）
+- **单阶段旋转等变时空网络**：`rot_center_causal`（精确 `C4` 群等变编码-解码 + `CausalEgoConvGRU` + `Center-NWD` 头）、`rot_center_tbd`（叠加 `CausalAffineTBDTracker`）
 
 ---
 

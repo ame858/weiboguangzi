@@ -66,6 +66,8 @@ flowchart LR
 | `spd_unet_tbd` | `SPDCausalTBDDetector` | `spd_unet_causal` + `CausalAffineTBDTracker` | 同上（`vel_lead=0.0`） |
 | `radar_center_causal` | `RadarCenterCausalDetectorWrapper` | `CausalAffineStack` LK-RANSAC 仿射配准 + `tiny_wide RadarCenterNet` + YOLO11s-P2 Affine/Signed WBF 单帧融合 | `runs/snl_center_v2/weights/radar_center_causal.json` |
 | `radar_center_tbd` | `RadarCenterTBDDetectorWrapper` | `radar_center_causal` + `CausalAffineTBDTracker`（仿射稳像 Kalman、低分候选用阴影物理残差与运动一致性重打分、1 帧滑行及滞后补偿） | `runs/snl_center_v2/weights/radar_center_tbd.json` |
+| `rot_center_causal` | `RotCenterCausalDetectorWrapper` | `IsotropicRadarFrontend` + 精确 `C4` 群等变编码-解码（`C4DualPool2d`）+ 仿射运动补偿 `CausalEgoConvGRU` + `Center-NWD` 头（`0.562M` 单阶段） | `runs/p1_rot_center/weights/rot_center_causal.json` |
+| `rot_center_tbd` | `RotCenterTBDDetectorWrapper` | `rot_center_causal` + `CausalAffineTBDTracker`（GPU 预计算 `shadow_maps`） | `runs/p1_rot_center/weights/rot_center_tbd.json` |
 
 ### 4. 评测隔离、指标与标准化产物（`videosar/experiment.py`, `videosar/metrics.py`）
 - **域隔离保护**：`ExperimentRunner` 强制把实测结果写入 `metrics.json["real_blind_eval"]`，仿真消融写入 `metrics.json["synthetic_ablation"]`，代码层禁止跨域混池计算总均值。

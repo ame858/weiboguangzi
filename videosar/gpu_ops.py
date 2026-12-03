@@ -48,17 +48,29 @@ def _reflect_half_sample_2d(x: torch.Tensor, pad: int) -> torch.Tensor:
 
 
 def uniform_filter_2d_torch(x_bchw: torch.Tensor, size: int) -> torch.Tensor:
-    """Exact GPU equivalent of ``scipy.ndimage.uniform_filter(..., size=(1, k, k), mode='reflect')``."""
+    """Exact separable GPU equivalent of ``scipy.ndimage.uniform_filter(..., size=(1, k, k), mode='reflect')``."""
     pad = size // 2
-    padded = _reflect_half_sample_2d(x_bchw, pad)
-    return F.avg_pool2d(padded, kernel_size=size, stride=1)
+    if pad <= 0:
+        return x_bchw
+    h, w = x_bchw.shape[-2], x_bchw.shape[-1]
+    if pad > h or pad > w:
+        y = F.avg_pool2d(F.pad(x_bchw, (0, 0, pad, pad), mode="replicate"), kernel_size=(size, 1), stride=1)
+        return F.avg_pool2d(F.pad(y, (pad, pad, 0, 0), mode="replicate"), kernel_size=(1, size), stride=1)
+    top = torch.flip(x_bchw[..., :pad, :], dims=(-2,))
+    bot = torch.flip(x_bchw[..., -pad:, :], dims=(-2,))
+    y = F.avg_pool2d(torch.cat((top, x_bchw, bot), dim=-2), kernel_size=(size, 1), stride=1)
+    left = torch.flip(y[..., :pad], dims=(-1,))
+    right = torch.flip(y[..., -pad:], dims=(-1,))
+    return F.avg_pool2d(torch.cat((left, y, right), dim=-1), kernel_size=(1, size), stride=1)
 
 
 def box_filter_replicate_2d_torch(x_bchw: torch.Tensor, size: int) -> torch.Tensor:
-    """Exact GPU equivalent of ``cv2.boxFilter(..., (k, k), borderType=BORDER_REPLICATE)``."""
+    """Exact separable GPU equivalent of ``cv2.boxFilter(..., (k, k), borderType=BORDER_REPLICATE)``."""
     pad = size // 2
-    padded = F.pad(x_bchw, (pad, pad, pad, pad), mode="replicate")
-    return F.avg_pool2d(padded, kernel_size=size, stride=1)
+    if pad <= 0:
+        return x_bchw
+    y = F.avg_pool2d(F.pad(x_bchw, (0, 0, pad, pad), mode="replicate"), kernel_size=(size, 1), stride=1)
+    return F.avg_pool2d(F.pad(y, (pad, pad, 0, 0), mode="replicate"), kernel_size=(1, size), stride=1)
 
 
 def build_base_pixel_grid(
@@ -351,28 +363,37 @@ def affine_stack_to_rgb_pair_torch(
     return_shadow_maps: bool = False,
 ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[Tuple[np.ndarray, np.ndarray]]]:
     """Compute unsigned & signed uint8 RGB images plus optional shadow deficit maps on GPU."""
-    cur_4d = stack_t[0:1].unsqueeze(0)  # (1, 1, H, W)
-    mu = box_filter_replicate_2d_torch(cur_4d, 25).squeeze(0).squeeze(0)
-    sq = box_filter_replicate_2d_torch(cur_4d * cur_4d, 25).squeeze(0).squeeze(0)
-    std = torch.sqrt(torch.clamp(sq - mu * mu, min=0.012 ** 2))
     cur_2d = stack_t[0]
-    r_ch = torch.clamp(0.5 + 0.18 * (cur_2d - mu) / std, 0.0, 1.0)
+    r_ch: Optional[torch.Tensor] = None
+    if need_unsigned or need_signed:
+        cur_4d = stack_t[0:1].unsqueeze(0)  # (1, 1, H, W)
+        mu = box_filter_replicate_2d_torch(cur_4d, 25).squeeze(0).squeeze(0)
+        sq = box_filter_replicate_2d_torch(cur_4d * cur_4d, 25).squeeze(0).squeeze(0)
+        std = torch.sqrt(torch.clamp(sq - mu * mu, min=0.012 ** 2))
+        r_ch = torch.clamp(0.5 + 0.18 * (cur_2d - mu) / std, 0.0, 1.0)
 
-    q75_bg = torch.quantile(stack_t[3:], 0.75, dim=0)
+    long_sorted = torch.sort(stack_t[3:], dim=0).values
+    if long_sorted.shape[0] >= 4:
+        # Linear interpolation quantile(0.75) on 4 items: idx = 0.75 * 3 = 2.25 -> 0.75*v[2] + 0.25*v[3]
+        q75_bg = 0.75 * long_sorted[2] + 0.25 * long_sorted[3]
+    else:
+        q75_bg = long_sorted[-1]
     long_def = q75_bg - cur_2d
-    fast_med = torch.median(stack_t[1:4], dim=0).values if (need_signed or return_shadow_maps) else None
+    fast_sorted = torch.sort(stack_t[1:4], dim=0).values if (need_unsigned or need_signed or return_shadow_maps) else None
+    fast_med = fast_sorted[1] if fast_sorted is not None else None
 
     u_np: Optional[np.ndarray] = None
     s_np: Optional[np.ndarray] = None
     if need_unsigned:
-        fast_bg = torch.max(stack_t[1:4], dim=0).values
+        assert fast_sorted is not None and r_ch is not None
+        fast_bg = fast_sorted[2]
         g_u = torch.clamp(5.0 * torch.clamp(long_def, min=0.0), 0.0, 1.0)
         b_u = torch.clamp(5.0 * torch.clamp(fast_bg - cur_2d, min=0.0), 0.0, 1.0)
         rgb_u = torch.stack((r_ch, g_u, b_u), dim=-1)
         u_np = torch.clamp(torch.round(rgb_u * 255.0), 0.0, 255.0).to(torch.uint8).cpu().numpy()
 
     if need_signed:
-        assert fast_med is not None
+        assert fast_med is not None and r_ch is not None
         g_s = torch.clamp(0.5 + 3.0 * long_def, 0.0, 1.0)
         b_s = torch.clamp(0.5 + 3.0 * (fast_med - cur_2d), 0.0, 1.0)
         rgb_s = torch.stack((r_ch, g_s, b_s), dim=-1)

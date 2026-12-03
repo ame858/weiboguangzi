@@ -1,0 +1,41 @@
+experiment_name: videosar_p1_rot_center
+seed: 42
+output_dir: outputs/eval_snl_p1_rot_center_tbd
+
+radar:
+  carrier_freq_hz: 35000000000.0
+  bandwidth_hz: 600000000.0
+  prf_hz: 1000.0
+  frame_rate_hz: 5.0
+  pixel_spacing_m: 0.25
+
+mwp:
+  enabled: false
+
+maps:
+  enabled: false
+
+simulation:
+  backend: real_bg_injection
+  height: 256
+  width: 256
+  num_frames: 32
+
+dataset:
+  name: snl
+  root_dir: data/snl_v2_aligned
+  window_size: 5
+  snl_train_end_frame: 600
+  snl_guard_gap_frames: 16
+  normalize_db: false
+
+evaluation:
+  iou_threshold: 0.5
+  small_target_iou_threshold: 0.3
+  allow_mixed_synthetic_real: false
+
+detector:
+  name: rot_center_tbd
+  device: auto
+  use_gpu_ops: true
+  batch_size: 8
