@@ -1,74 +1,63 @@
-# Video-SAR Moving Target Detection & Tracking (v2.0 Refactor)
+# Ka 频段微波光子视频 SAR 动目标阴影检测与跟踪（Video-SAR v2.0）
 
-本仓库是 `ame858/weiboguangzi` 的 v2.0 重构版，核心目标是**倒置数据主次**：以公开实测 Video-SAR 数据集（[VSMB](https://github.com/softwarePupil/VSMB) 与 [SNL Eubank Gate](https://www.sandia.gov/app/uploads/sites/124/2021/08/eubankgateandtrafficvideosar.mp4)）作为不可作弊的盲测验收标尺，将物理仿真与微波光子链路退化收束为独立可控的消融与增强支线。
-
-## 一、四步重构核心变更
-
-1. **切除混测水分与像素级缺陷指标**
-   - 正式下线 `videosar/proposal_data.py` 中的无噪声二维掩膜（`source=geometry`）混测捷径，调用时直接抛出 `LegacyProposalDataRemovedError`。
-   - `videosar/metrics.py` 与 `videosar/experiment.py` 全面切换至目标级 **FROC / Recall @ FA/frame**、**mAP@0.5**（及小目标 **mAP@0.3**）与多目标跟踪指标（**MOTA / IDF1 / HOTA / ID Switches**），彻底修复空场景 `union_pixels=0` 导致的 NaN 问题。
-   - `ExperimentRunner` 内置硬性隔离校验：禁止将 `real` 与 `synthetic` 切分混入同一汇总均值。
-
-2. **接入公开实测基准（VSMB + SNL）**
-   - `videosar/datasets/vsmb.py`：兼容 [VSMB (arXiv:2506.12105)](https://arxiv.org/html/2506.12105) 45 序列 / 1024×1024 DarkLabel MOT 标准标注（`car`, `ship`, `airplane`），强制按 **序列 ID** 划分 `train/val/test`，杜绝同视频抽帧泄露。
-   - `videosar/datasets/snl.py`：支持 [SNL Eubank Gate](https://www.sandia.gov/app/uploads/sites/124/2021/08/eubankgateandtrafficvideosar.mp4) MP4 拆帧与标准时间块切分（前 600 帧训练、后 300 帧测试，并保留默认 16 帧时间隔离带防止滑窗泄露）。
-   - `videosar/datasets/base.py`：统一提供因果滑窗（默认 `W=5`）、`512×512` 重叠切块（`overlap=64`）与精确边界框坐标重映射，原生兼容 PyTorch `Dataset` 且支持纯 NumPy 轻量运行。
-
-3. **升级物理仿真引擎与明确“微波光子”定位**
-   - `videosar/config.py`：将默认分辨率由 `96×64` 强制提升至 `≥256×256`（低于 256 直接校验报错）。
-   - `videosar/simulation.py`：升级为多目标（3~12 辆）弯曲道路加减速轨迹 + 静态建筑遮挡阴影干扰物 + 真实底图物理阴影与方位向多普勒拖尾注入，并提供 [RadarSimPy](https://github.com/radarsimx/radarsimpy) 可选后端接口。
-   - `videosar/mwp.py`：独立封装微波光子（MWP）链路退化模块（激光器相噪、MZM 调制非线性、光电探测散粒噪声与热噪声），默认关闭（纯 Ka 波段 Video-SAR），需要做微波光子消融时通过 `--mwp-enabled` 或 `MWPConfig(enabled=True)` 显式开启。
-
-4. **工程卫生与可复现实验协议**
-   - 清理指向未提交路径（`runs/snl-domain-ablation/`）的 404 死链；所有实验统一输出 `config.json`、`metrics.json`（含 `git_commit`、`seed`、`timestamp_utc` 并严格分区记录 `real_blind_eval` 与 `synthetic_ablation`）、`summary.csv` 与 `froc_curve.csv`。
+本项目围绕 **Ka 频段微波光子（MWP）视频 SAR 动目标阴影建模、弱目标因果检测与仿射稳像 Track-Before-Detect（TBD）跟踪** 展开，坚持**“实测盲测为主门槛，物理仿真与光子链路退化为独立可控消融支线”**的工程原则，严禁 `real` 与 `synthetic` 数据混池评测。
 
 ---
 
-## 二、分区验收规范（严格分离）
+## 一、技术文档导航
 
-### 1. 实测盲测基准（主门槛）
-| 数据集 | 切分方式 | 评测输出分区 | 参考来源 |
-| :--- | :--- | :--- | :--- |
-| **VSMB** | 按序列 ID 严格互斥切分（70/15/15） | `metrics.json["real_blind_eval"]` | [GitHub](https://github.com/softwarePupil/VSMB) / [arXiv:2506.12105](https://arxiv.org/html/2506.12105) |
-| **SNL Eubank Gate** | 时间块切分（1–600 训练，+16 帧隔离带，617–900 测试） | `metrics.json["real_blind_eval"]` | [Sandia Footage](https://www.sandia.gov/app/uploads/sites/124/2021/08/eubankgateandtrafficvideosar.mp4) |
-
-### 2. 物理仿真与微波光子消融支线（独立记录）
-- 默认模式：`backend="real_bg_injection"`, `resolution>=256`, `mwp.enabled=False`
-- 微波光子消融模式：`mwp.enabled=True`（记录 `mwp_mean_evm_rms` 与检测/跟踪退化对比）
-- 射线追踪回波模式：`backend="radarsimpy"`（需单独安装 [RadarSimPy](https://github.com/radarsimx/radarsimpy)）
+| 文档 | 内容说明 |
+| :--- | :--- |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 系统五层架构、文档组织规范、数据切分隔离契约、`videosar/detectors.py` 全量注册表 |
+| [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | SNL Eubank Gate 899 全量盲测、VSDFormer + ICEYE 跨传感器评测、MWP 与 MAPS 消融统一指标与失效边界 |
+| [`docs/TECH_STACK.md`](docs/TECH_STACK.md) | 现役运行时依赖基线、核心技术瓶颈分析与面向“无 VSMB / 旋转视场 / 弱小阴影”的未来五层技术栈选型 |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | Windows PowerShell 常用复现命令速查与沙盒/数据隔离红线 |
+| [`docs/web-ui-handoff.md`](docs/web-ui-handoff.md) | FastAPI + 原生 JS 本地可视化对比工作台开发与维护约定 |
+| [`docs/legacy-module-index.md`](docs/legacy-module-index.md) | `python -m videosar` 一代研究模块与 `deliverables/` 历史索引 |
+| [`CONTEXT.md`](CONTEXT.md) / [`团队成员学习与任务清单.md`](团队成员学习与任务清单.md) | 领域术语表、团队分工与实验学习路径 |
 
 ---
 
-## 三、快速开始
+## 二、核心能力与已注册因果检测器
 
-```bash
-# 1. 安装基础依赖
-pip install -r requirements.txt
+所有检测器均通过 [`videosar/detectors.py`](videosar/detectors.py) 暴露统一严格因果接口 `predict_sequence`（仅依赖 `0..t` 历史帧）：
 
-# 2. 运行全套单元测试（验证防泄露、空场景无NaN、阴影注入、MWP退化与MOT评测）
-python3 -m unittest discover -s tests -v
+- **规则基线**：`baseline`、`multi_interval_baseline`
+- **高分辨率小目标框检测与跟踪**：`yolo11_p2_registered`（因果配准 3 通道 + `384×384` 重叠切块 YOLO11s-P2）、`yolo11_p2_tracked`、`yolo11_p2_tbd`
+- **时序分割与中心点检测**：`unet_temporal_causal`（5 通道因果 U-Net）、`spd_unet_causal`（8 通道因果配准 + 无损 SPD-Conv U-Net）、`spd_unet_tbd`
+- **因果仿射稳像融合与 TBD**：`radar_center_causal`（LK-RANSAC 仿射配准 + `tiny_wide RadarCenterNet` + YOLO11s-P2 Affine/Signed WBF 融合）、`radar_center_tbd`（`CausalAffineTBDTracker` 轨迹重打分与滑行）
 
-# 3. 运行端到端冒烟评测（生成标准化 metrics.json / summary.csv / froc_curve.csv）
-python3 scripts/run_benchmark.py --mode smoke --output-dir outputs/smoke_baseline
+---
 
-# 4. 运行微波光子链路退化消融并导出 MOT 格式仿真序列
-python3 scripts/run_benchmark.py --mode simulate --mwp-enabled --resolution 256 --output-dir outputs/mwp_ablation
+## 三、快速开始（Windows PowerShell，仓库根目录）
 
-# 5. 加载本地已下载的 VSMB 或 SNL 实测集
-python3 scripts/run_benchmark.py --mode eval-vsmb --data-root /path/to/VSMB
-python3 scripts/run_benchmark.py --mode eval-snl --data-root /path/to/SNL
+```powershell
+# 1. 创建/确认虚拟环境并安装核心依赖
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 2. 运行核心单元测试与交付脚本编译检查（标准沙盒需先清理 PYTHONPYCACHEPREFIX）
+Remove-Item Env:PYTHONPYCACHEPREFIX -ErrorAction SilentlyContinue
+.\.venv\Scripts\python.exe -m unittest tests/test_deliverables_compile.py tests/test_videosar_refactor.py -v
+
+# 3. 运行端到端基准冒烟评测（生成 config.json / metrics.json / summary.csv / froc_curve.csv）
+.\.venv\Scripts\python.exe scripts/run_benchmark.py --mode smoke --output-dir outputs/smoke_baseline
+
+# 4. 运行 SNL Eubank Gate 对齐版标准盲测（严格时间块隔离：train 1-520 / val 521-600 / guard 601-616 / test 617-899）
+.\.venv\Scripts\python.exe scripts/run_benchmark.py --mode eval-snl --detector radar_center_tbd --data-root data/snl_v2_aligned --output-dir outputs/eval_snl_center_tbd
+
+# 5. 运行外部实测跨传感器评测（VSDFormer 3 景 + ICEYE 2 景）与相干脉冲 MWP / MAPS 消融
+.\.venv\Scripts\python.exe scripts/eval_external_sar.py --detector spd_unet_tbd --output-dir deliverables/external-sar-eval-spd-tbd
+.\.venv\Scripts\python.exe scripts/run_mwp_coherent_ablation.py --detector spd_unet_tbd --output-dir deliverables/mwp-coherent-ablation-spd-tbd
+.\.venv\Scripts\python.exe scripts/run_maps_p2_ablation.py --detector spd_unet_tbd --output-dir deliverables/maps-p2-spd-tbd
+
+# 6. 启动离线可视化工作台（http://127.0.0.1:8000）
+.\.venv\Scripts\python.exe server.py
 ```
 
 ---
 
-## 四、历史模块导航
+## 四、数据隔离与评测红线
 
-`videosar/` 中仍保留一代研究 CLI 脚本（`stress`、`aperture-study`、`center-study`、`small-shadow`、`snl_causal` 等），它们由 `python -m videosar` 调用，用于复现既有 `deliverables/` 结果，**不属于 v2.0 评测主链路**。这些脚本相互 import，且与部分交付目录耦合，当前不做迁移。
-
-哪些文件属于哪一代、依赖如何、为何暂不归档，见 [docs/legacy-module-index.md](docs/legacy-module-index.md)。新实验请使用上文的 `scripts/run_benchmark.py` 入口。
-
----
-
-## 五、交接说明
-
-项目当前分支、工作区、数据资产限制、红线与待办清单见 [docs/HANDOFF.md](docs/HANDOFF.md)。接手前请先阅读，尤其是「数据资产现状」中 SNL 真值对齐与 VSMB 数据缺失两节。
+1. **禁止混合汇总**：`ExperimentRunner` 将实测结果写入 `metrics.json["real_blind_eval"]`，仿真消融写入 `metrics.json["synthetic_ablation"]`，绝不混池求平均。
+2. **禁止低分辨率与泄露模块**：默认分辨率强制 `>= 256×256`，已永久下线旧版 `videosar/proposal_data.py`（调用将抛出 `LegacyProposalDataRemovedError`）。
+3. **严格切分隔离**：SNL 验证集 `521–600` 仅用于阈值/超参标定，隔离带 `601–616` 禁止读取，冻结盲测 `617–899` 严禁参与底图裁剪或模型调整。
