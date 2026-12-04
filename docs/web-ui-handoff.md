@@ -248,10 +248,10 @@ v2Froc  v2FrocTip  v2FrocLegend
 `web/index.html` 末尾：
 
 ```html
-<script src="/static/app.js?v=11"></script>
+<script type="module" src="/static/app.js?v=19"></script>
 ```
 
-改 `app.js` 必 +1。当前 `v=11`。
+改前端模块必 +1。当前 `v=19`（已拆分为 `web/styles.css` + `web/js/{api,keyboard,m3-select,probe,store,v2,viewer}.js` ES 模块）。
 
 ---
 
@@ -372,16 +372,12 @@ getComputedStyle(document.querySelector('#v2Froc line[stroke]')).stroke  // rgb(
 
 | 项 | 值 |
 | :--- | :--- |
-| 分支 | `feat/fastapi-web-workbench`（worktree `E:/workspace/weiboguangzi-web`） |
-| 平行分支 | `feat/ui-master-t12`（`E:/workspace/weiboguangzi-ui`），与本分支同点，内容逐字节一致 |
-| 最新提交 | `414a909` fix(web): 暗房对比度 + 帧缓存失效/重叠冻结/全量最优/灯箱跟随/FROC 主题色 |
-| 是否已推 | ✅ 两分支均已 push |
-| 与 main 关系 | main（`0f1e635`）尚未包含 web 改动，需要时再合 |
-| 脚本版本 | `?v=11` |
-| 前端自动化测试 | ❌ 无。只有第 6.2/6.3 的手工 CDP 断言 |
-| 已知未做 | 移动端触屏手势（缩放只做了鼠标）、导出图标的本地化、v2 看板的空态插画 |
-
-**注意**：项目级 `docs/HANDOFF.md` 里关于 web 的描述已经过时（写着 `feat/fastapi-web-workbench` HEAD = `bf8ba5e`、远端已删除）。实际已重建并推进到 `414a909`，以本文为准。
+| 当前分支 | `fix/snl-alignment-p0`（主工作区统一维护） |
+| 架构形态 | 纯 v2.0 工作台：`server.py` + `web/index.html` + `web/styles.css` + `web/js/*.js`（ES 模块）+ `videosar_ui/` |
+| 已接入检测器 | 全量 16 个已注册因果检测器（含 `rot_center_tbd`、`rot_center_p2_tbd`、`rot_soft_tbd`、`rot_soft_tbd_tracked` 中文标签与看板一键下钻） |
+| 脚本版本 | `?v=19` |
+| 自动化测试 | ✅ `tests/test_videosar_ui.py`（31 项单测）+ `scripts/smoke_web_ui.py`（无头 Chrome CDP 10 项端到端冒烟） |
+| 产物发布脚本 | `scripts/publish_frontend_results.py --v2-only`（同步 `deliverables/` 基准包至 `outputs/`）与 `scripts/detect_v2_sequence.py`（生成序列对比缓存） |
 
 ---
 

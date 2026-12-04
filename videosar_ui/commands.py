@@ -94,7 +94,8 @@ def detect_video_command(input_path, output_dir, crop=None, start_frame=0,
 
 
 def build_v2_benchmark_command(mode, output_dir, mwp_enabled=False, data_root=None,
-                               root=REPO_ROOT, python=None):
+                               root=REPO_ROOT, python=None, detector="baseline",
+                               maps_enabled=False, backend=None):
     """Assemble a ``scripts/run_benchmark.py`` invocation for a v2.0 run."""
     if mode not in V2_MODES:
         raise ValueError(f"未知的运行模式：{mode}")
@@ -102,8 +103,14 @@ def build_v2_benchmark_command(mode, output_dir, mwp_enabled=False, data_root=No
                "--mode", str(mode), "--output-dir", str(output_dir)]
     if mwp_enabled:
         command += ["--mwp-enabled"]
+    if maps_enabled:
+        command += ["--maps-enabled"]
+    if backend and backend != "real_bg_injection":
+        command += ["--backend", str(backend)]
     if data_root:
         command += ["--data-root", str(data_root)]
+    if detector and detector != "baseline":
+        command += ["--detector", str(detector)]
     return command
 
 

@@ -60,6 +60,7 @@
 - `videosar/simulation.py`、`mwp.py`、`config.py`：高分辨率物理仿真与微波光子链路
 - `videosar/detectors.py`：因果检测器注册
 - `scripts/run_benchmark.py`：唯一 v2.0 基准入口
+- `scripts/detect_v2_sequence.py`、`server.py`、`web/`：纯 v2.0 Web 工作台（默认显示 v2.0 基准看板，并提供注册因果检测器影像对比；所有 v1.0 网站入口、旧 `runs/`、旧归档表及实测视频旧页面均已从网站完全下线，v1 研究 CLI 与 `deliverables/` 仅保留在本地磁盘归档）。
 
 ## 六、后续清理的前置条件（如需执行）
 

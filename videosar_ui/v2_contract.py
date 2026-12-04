@@ -25,19 +25,32 @@ V2_ARTIFACTS = ("config.json", "metrics.json", "summary.csv", "froc_curve.csv")
 SUMMARY_COLUMNS = (
     "split_name",
     "domain",
+    "num_frames",
+    "num_gt",
+    "num_pred",
     "map_50",
     "map_30",
+    "precision_50",
+    "recall_50",
     "fa_per_frame_50",
     "recall_at_1_fa",
     "mota",
     "idf1",
     "hota",
     "id_switches",
+    "condition_tag",
+    "pixel_f1",
+    "region_iou",
+    "avg_frame_time_ms",
+    "speed_mae_mps",
 )
 SUMMARY_NUMERIC = (
-    "map_50", "map_30", "fa_per_frame_50", "recall_at_1_fa",
+    "map_50", "map_30", "precision_50", "recall_50",
+    "fa_per_frame_50", "recall_at_1_fa",
     "mota", "idf1", "hota",
+    "pixel_f1", "region_iou", "avg_frame_time_ms", "speed_mae_mps",
 )
+SUMMARY_INT = ("id_switches", "num_frames", "num_gt", "num_pred")
 FROC_COLUMNS = ("split_name", "domain", "fa_per_frame", "recall", "score")
 FROC_NUMERIC = ("fa_per_frame", "recall", "score")
 
@@ -134,8 +147,9 @@ def _summary_rows(path: Path) -> List[Dict[str, Any]]:
         row: Dict[str, Any] = {key: raw.get(key) for key in SUMMARY_COLUMNS}
         for key in SUMMARY_NUMERIC:
             row[key] = numeric(row[key])
-        switches = numeric(row.get("id_switches"))
-        row["id_switches"] = int(switches) if switches is not None else None
+        for key in SUMMARY_INT:
+            ival = numeric(row.get(key))
+            row[key] = int(ival) if ival is not None else None
         # Keep any additional columns written by the CLI (num_frames, etc.).
         for key, value in raw.items():
             if key is not None and key not in row:

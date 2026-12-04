@@ -466,3 +466,126 @@ class V2ApiTest(TestCase):
     def test_v2_run_rejects_unknown_mode(self):
         response = self.client.post("/api/v2/run", json={"mode": "bogus"})
         self.assertEqual(response.status_code, 400)
+
+    def test_probe_endpoint_returns_raw_and_diff(self):
+        seq_dir = self.outputs / "seq_probe"
+        seq_dir.mkdir()
+        frames = np.full((3, 16, 16), 100.0, dtype=np.float32)
+        frames[1, 5, 7] = 40.0
+        masks = np.zeros((3, 16, 16), dtype=np.uint8)
+        masks[1, 5, 7] = 1
+        np.save(seq_dir / "frames.npy", frames)
+        np.save(seq_dir / "masks.npy", masks)
+
+        resp = self.client.post("/api/browser/probe", json={
+            "sequence_dir": str(seq_dir),
+            "index": 1,
+            "x": 7,
+            "y": 5,
+            "diff_ref": "previous",
+        })
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["x"], 7)
+        self.assertEqual(data["y"], 5)
+        self.assertAlmostEqual(data["raw"], 40.0)
+        self.assertAlmostEqual(data["diff"], -60.0)
+        self.assertTrue(data["truth"])
+
+    def test_bootstrap_is_pure_v2_and_v1_routes_are_retired(self):
+        resp = self.client.get("/api/bootstrap")
+        self.assertEqual(resp.status_code, 200)
+        boot = resp.json()
+        self.assertEqual(boot["version"], "2.0.0")
+        for det in (
+            "baseline",
+            "multi_interval_baseline",
+            "radar_center_causal",
+            "radar_center_tbd",
+            "yolo11_p2_registered",
+            "yolo11_p2_tracked",
+            "yolo11_p2_tbd",
+            "unet_temporal_causal",
+            "spd_unet_causal",
+            "spd_unet_tbd",
+            "rot_center_causal",
+            "rot_center_tbd",
+            "rot_center_p2_causal",
+            "rot_center_p2_tbd",
+            "rot_soft_tbd",
+            "rot_soft_tbd_tracked",
+        ):
+            self.assertIn(det, boot["detectors"])
+            self.assertNotEqual(boot["detector_labels"].get(det), det)
+        self.assertIn("v2_modes", boot)
+        for retired_key in (
+            "archive_tables",
+            "snl_model_info",
+            "preview_videos",
+            "demo_config",
+            "unet_model",
+            "snl_model",
+            "default_runs",
+        ):
+            self.assertNotIn(retired_key, boot)
+
+        for method, path in (
+            ("GET", "/api/archive_table"),
+            ("GET", "/api/sequences"),
+            ("GET", "/api/results"),
+            ("POST", "/api/jobs/demo"),
+            ("POST", "/api/jobs/sar"),
+            ("POST", "/api/jobs/compare"),
+            ("POST", "/api/jobs/detect"),
+            ("POST", "/api/jobs/detect_video"),
+            ("POST", "/api/video/upload"),
+            ("POST", "/api/video/inspect"),
+        ):
+            r = self.client.request(method, path)
+            self.assertIn(r.status_code, (404, 405), f"{method} {path} returned {r.status_code}")
+
+        bad_det = self.client.post("/api/v2/run", json={"mode": "benchmark", "detector": "bogus_v1"})
+        self.assertEqual(bad_det.status_code, 400)
+        bad_backend = self.client.post("/api/v2/run", json={"mode": "simulate", "detector": "baseline", "backend": "bogus_backend"})
+        self.assertEqual(bad_backend.status_code, 400)
+
+        sim_mot = self.outputs / "demo_run" / "simulated_mot" / "img1"
+        sim_mot.mkdir(parents=True)
+        from PIL import Image
+        Image.new("L", (16, 16), 100).save(sim_mot / "000001.png")
+        detail = self.client.get("/api/v2/runs/demo_run").json()
+        vlinks = detail.get("visual_links", {})
+        self.assertIn("synthetic_ka_baseline", vlinks)
+        self.assertEqual(vlinks["synthetic_ka_baseline"]["sequence_dir"], str(self.outputs / "demo_run" / "simulated_mot"))
+
+    def test_v2_sequences_and_meta_support_mot_png(self):
+        from PIL import Image
+
+        seq_dir = self.outputs / "mot_seq"
+        (seq_dir / "img1").mkdir(parents=True)
+        (seq_dir / "masks").mkdir(parents=True)
+        for idx in range(1, 3):
+            img = Image.new("L", (16, 16), 80 + idx * 10)
+            img.save(seq_dir / "img1" / f"{idx:06d}.png")
+            msk = Image.new("L", (16, 16), 0)
+            msk.putpixel((4, 5), 255)
+            msk.save(seq_dir / "masks" / f"{idx:06d}.png")
+
+        discovered = server._discover_v2_sequences(self.outputs, data_root=self.outputs / "_no_data")
+        matched = [item for item in discovered if item["path"] == str(seq_dir)]
+        self.assertEqual(len(matched), 1)
+        self.assertIn("2帧", matched[0]["label"])
+        self.assertIn("含掩膜", matched[0].get("sub", ""))
+
+        seqs_resp = self.client.get("/api/v2/sequences")
+        self.assertEqual(seqs_resp.status_code, 200)
+        for item in seqs_resp.json()["sequences"]:
+            self.assertNotIn("\\runs\\", item["path"].lower())
+            self.assertNotIn("/runs/", item["label"].lower())
+
+        meta = self.client.post("/api/browser/meta", json={"sequence_dir": str(seq_dir)})
+        self.assertEqual(meta.status_code, 200)
+        payload = meta.json()
+        self.assertEqual(payload["count"], 2)
+        self.assertEqual(payload["shape"], [2, 16, 16])
+        self.assertTrue(payload["has_truth"])
