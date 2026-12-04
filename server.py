@@ -64,6 +64,8 @@ DETECTOR_LABELS = {
     "rot_center_p2_tbd": "SAR-MAE 多源微调 + 仿射 TBD",
     "rot_soft_tbd": "端到端 Soft-TBD + 在线物理耦合",
     "rot_soft_tbd_tracked": "端到端 Soft-TBD + 长程仿射 TBD",
+    "rot_hr_causal": "全分辨率 stride=1 C4 等变网络",
+    "rot_hr_tbd": "全分辨率 stride=1 C4 + 仿射 TBD",
 }
 
 
@@ -966,6 +968,10 @@ def api_v2_runs():
 
 def _infer_split_detector(split_name: str, condition_tag: str | None, fallback: str) -> str:
     text = f"{split_name} {condition_tag or ''}".lower()
+    if "rot_hr_tbd" in text:
+        return "rot_hr_tbd"
+    if "rot_hr_causal" in text:
+        return "rot_hr_causal"
     if "rot_soft_tbd_tracked" in text:
         return "rot_soft_tbd_tracked"
     if "rot_soft_tbd" in text or "soft_tbd" in text:

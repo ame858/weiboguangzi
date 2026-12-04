@@ -38,6 +38,8 @@ export function v2ModeChanged() {
 }
 
 const KNOWN_RUN_LABELS = {
+  eval_snl_p4_rot_hr_tbd: ["SNL 盲测 · 全分辨率 stride=1 C4 + TBD", "eval_snl_p4_rot_hr_tbd · 617–899"],
+  external_sar_rot_hr_tbd: ["外部实测跨域 · 全分辨率 stride=1 C4 + TBD", "external_sar_rot_hr_tbd · 5景实测+注入"],
   eval_snl_p3_rot_soft_tbd_tracked: ["SNL 盲测 · Soft-TBD + 长程仿射 TBD", "eval_snl_p3_rot_soft_tbd_tracked · 617–899"],
   eval_snl_p3_rot_soft_tbd: ["SNL 盲测 · 端到端 Soft-TBD", "eval_snl_p3_rot_soft_tbd · 617–899"],
   eval_snl_p2_rot_tbd: ["SNL 盲测 · SAR-MAE 多源微调 + TBD", "eval_snl_p2_rot_tbd · 617–899"],

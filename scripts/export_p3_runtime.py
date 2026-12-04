@@ -149,30 +149,75 @@ def main() -> int:
     assert max_diff_state < 1e-3, f"TorchScript parity failed: state diff={max_diff_state}"
     assert max_diff_probs < 1e-3, f"TorchScript parity failed: probs diff={max_diff_probs}"
 
-    # 3. Optional ONNX export (only if onnx package is installed)
+    # 3. Optional ONNX export + ONNXRuntime parity & benchmark (when onnx is installed)
     onnx_exported = False
     onnx_path = out_dir / "rot_soft_tbd_step.onnx"
     onnx_note = ""
+    onnx_parity: Dict[str, object] = {}
+    onnx_bench: Dict[str, object] = {}
     try:
         import onnx  # noqa: F401
+        import onnxruntime as ort
 
-        torch.onnx.export(
-            wrapper,
-            (ex_stack, ex_state, ex_probs, ex_inv_m),
-            str(onnx_path),
-            input_names=["stack", "prev_state", "prev_probs", "inv_affine"],
-            output_names=["pred_map", "next_state", "next_probs"],
-            opset_version=17,
-            dynamic_axes={
-                "stack": {0: "batch", 2: "height", 3: "width"},
-                "prev_state": {0: "batch", 2: "gh", 3: "gw"},
-                "prev_probs": {0: "batch", 2: "gh", 3: "gw"},
-                "inv_affine": {0: "batch"},
-            },
+        wrapper_cpu = ExportableRotSoftTBDStep(model).cpu().eval()
+        ex_cpu = (
+            ex_stack.detach().cpu(),
+            ex_state.detach().cpu(),
+            ex_probs.detach().cpu(),
+            ex_inv_m.detach().cpu(),
         )
+        with torch.inference_mode():
+            torch.onnx.export(
+                wrapper_cpu,
+                ex_cpu,
+                str(onnx_path),
+                input_names=["stack", "prev_state", "prev_probs", "inv_affine"],
+                output_names=["pred_map", "next_state", "next_probs"],
+                opset_version=17,
+                do_constant_folding=True,
+                dynamo=False,
+            )
+            eager_cpu = wrapper_cpu(*ex_cpu)
+        model.to(dev).eval()
         onnx_exported = True
         onnx_note = f"Exported to {onnx_path.name} ({onnx_path.stat().st_size / 1e6:.2f} MB)"
+
+        # Verify ONNXRuntime numerical parity on exported graph
+        sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+        ort_inputs = {
+            "stack": ex_cpu[0].numpy(),
+            "prev_state": ex_cpu[1].numpy(),
+            "prev_probs": ex_cpu[2].numpy(),
+            "inv_affine": ex_cpu[3].numpy(),
+        }
+        ort_out = sess.run(None, ort_inputs)
+        ort_diff_pred = float(np.max(np.abs(eager_cpu[0].numpy() - ort_out[0])))
+        ort_diff_state = float(np.max(np.abs(eager_cpu[1].numpy() - ort_out[1])))
+        ort_diff_probs = float(np.max(np.abs(eager_cpu[2].numpy() - ort_out[2])))
+        onnx_parity = {
+            "max_abs_diff_pred": round(ort_diff_pred, 8),
+            "max_abs_diff_state": round(ort_diff_state, 8),
+            "max_abs_diff_probs": round(ort_diff_probs, 8),
+            "passed": bool(ort_diff_pred < 1e-3 and ort_diff_state < 1e-3 and ort_diff_probs < 1e-3),
+        }
+        assert onnx_parity["passed"], f"ONNXRuntime parity failed: {onnx_parity}"
+
+        # Quick CPU ORT latency benchmark (3 warmup + 5 iters)
+        for _ in range(2):
+            sess.run(None, ort_inputs)
+        t_ort = time.perf_counter()
+        n_ort = 5
+        for _ in range(n_ort):
+            sess.run(None, ort_inputs)
+        ms_ort = 1000.0 * (time.perf_counter() - t_ort) / float(n_ort)
+        onnx_bench = {
+            "provider": "CPUExecutionProvider",
+            "shape": f"{args.height}x{args.width}",
+            "ms_per_frame": round(ms_ort, 2),
+            "fps": round(1000.0 / max(ms_ort, 1e-6), 2),
+        }
     except Exception as exc:
+        model.to(dev).eval()
         onnx_exported = False
         onnx_note = f"Skipped ONNX export: {type(exc).__name__}: {exc}"
 
@@ -207,6 +252,8 @@ def main() -> int:
         },
         "onnx_exported": onnx_exported,
         "onnx_note": onnx_note,
+        "onnx_parity": onnx_parity,
+        "onnx_benchmark": onnx_bench,
         "benchmarks_amp": bench,
         "params": int(sum(p.numel() for p in model.parameters())),
         "meta_threshold": meta.get("threshold"),

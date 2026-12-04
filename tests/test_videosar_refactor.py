@@ -1158,6 +1158,88 @@ class TestDetectorRegistry(unittest.TestCase):
                         [(d.x1, d.y1, d.x2, d.y2, d.score) for d in db],
                     )
 
+    def test_p4_rot_hr_stride1_c4_equivariance_dense_loss_and_causality(self) -> None:
+        import torch
+        from videosar.detectors import list_detectors
+        from videosar.rot_hr_center import (
+            ExportableRotHRStep,
+            RotHRCausalDetector,
+            RotHRCenterNet,
+            rot_hr_loss,
+            save_rot_hr_checkpoint,
+        )
+
+        self.assertIn("rot_hr_causal", list_detectors())
+        self.assertIn("rot_hr_tbd", list_detectors())
+
+        # 1. Exact C4 equivariance at full stride=1 resolution (including C4LineContext & s1 fusion)
+        torch.manual_seed(204)
+        model = RotHRCenterNet(base_ori_ch=8, s1_ori_ch=6, use_gru=True, use_line_context=True).eval()
+        with torch.no_grad():
+            model.line_ctx.merge.weight.normal_(0.0, 0.1)  # exercise C4LineContext actively
+        s0 = torch.rand(1, 7, 64, 64)
+        s1 = torch.rand(1, 7, 64, 64)
+        with torch.inference_mode():
+            p0, st0 = model.forward_step(s0)
+            self.assertEqual(tuple(p0.shape), (1, 6, 64, 64))
+            p1, _ = model.forward_step(s1, prev_state=st0)
+            for k in (1, 2, 3):
+                _, st0_r = model.forward_step(torch.rot90(s0, k=k, dims=(-2, -1)))
+                p1_r, _ = model.forward_step(torch.rot90(s1, k=k, dims=(-2, -1)), prev_state=st0_r)
+                # Center heatmap is strictly C4-equivariant
+                self.assertLess(
+                    float((p1_r[:, 0] - torch.rot90(p1[:, 0], k=k, dims=(-2, -1))).abs().max().item()),
+                    2e-3,
+                )
+                # Box width/height (ch 3, 4) strictly swap on odd 90-deg rotations (k=1, 3)
+                exp_w = torch.rot90(p1[:, 4 if (k % 2 == 1) else 3], k=k, dims=(-2, -1))
+                exp_h = torch.rot90(p1[:, 3 if (k % 2 == 1) else 4], k=k, dims=(-2, -1))
+                self.assertLess(float((p1_r[:, 3] - exp_w).abs().max().item()), 2e-3)
+                self.assertLess(float((p1_r[:, 4] - exp_h).abs().max().item()), 2e-3)
+
+        # 2. Dense 3x3 stride=1 loss finiteness & gradient flow
+        model.train()
+        out, _ = model.forward_step(s0)
+        loss = rot_hr_loss(model, out, [np.array([[22.0, 20.0, 30.0, 34.0]], dtype=np.float32)], 64, 64)
+        self.assertTrue(math.isfinite(float(loss.detach().item())))
+        loss.backward()
+        self.assertTrue(any(p.grad is not None and float(p.grad.abs().sum().item()) > 0.0 for p in model.parameters()))
+
+        # 3. ExportableRotHRStep TorchScript parity
+        model.eval()
+        wrapper = ExportableRotHRStep(model).eval()
+        z_st = torch.zeros(1, 32, 32, 32)
+        eye_m = torch.tensor([[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]], dtype=torch.float32)
+        with torch.inference_mode():
+            traced = torch.jit.trace(wrapper, (s0, z_st, eye_m), strict=False)
+            tp0, tst0 = traced(s0, z_st, eye_m)
+            tp1, _ = traced(s1, tst0, eye_m)
+            ep0, est0 = model.forward_step(s0)
+            ep1, _ = model.forward_step(s1, prev_state=est0)
+            self.assertLess(float((tp0 - ep0).abs().max().item()), 1e-4)
+            self.assertLess(float((tp1 - ep1).abs().max().item()), 1e-4)
+
+        # 4. Strict streaming causality (both causal & TBD modes)
+        rng = np.random.default_rng(205)
+        frames_a = rng.integers(50, 170, size=(10, 64, 64), dtype=np.uint8)
+        frames_a[4, 24:34, 20:28] = 10
+        frames_b = frames_a.copy()
+        frames_b[7:] = 240
+        with tempfile.TemporaryDirectory() as tmp:
+            w_p = Path(tmp) / "rot_hr.pt"
+            m_p = Path(tmp) / "rot_hr.json"
+            save_rot_hr_checkpoint(model.eval(), w_p, m_p, {"threshold": 0.15})
+            for tbd_flag in (False, True):
+                det = RotHRCausalDetector(checkpoint_path=m_p, tbd_enabled=tbd_flag, device="cpu")
+                pa = det.predict_sequence(frames_a)
+                pb = det.predict_sequence(frames_b)
+                self.assertEqual(len(pa), 10)
+                for da, db in zip(pa[:7], pb[:7]):
+                    self.assertEqual(
+                        [(d.x1, d.y1, d.x2, d.y2, d.score) for d in da],
+                        [(d.x1, d.y1, d.x2, d.y2, d.score) for d in db],
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

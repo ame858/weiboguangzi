@@ -46,6 +46,7 @@ V2_ARTIFACTS = ("config.json", "metrics.json", "summary.csv", "froc_curve.csv")
 
 def _publish_v2_outputs() -> List[Path]:
     mapping = [
+        ("deliverables/external-sar-eval-rot-hr-tbd", "outputs/external_sar_rot_hr_tbd", "external_sar_rot_hr_tbd"),
         ("deliverables/external-sar-eval-rot-soft-tbd", "outputs/external_sar_rot_soft_tbd", "external_sar_rot_soft_tbd"),
         ("deliverables/external-sar-eval-rot-soft-tbd-tracked", "outputs/external_sar_rot_soft_tbd_tracked", "external_sar_rot_soft_tbd_tracked"),
         ("deliverables/external-sar-eval-rot-p2-tbd", "outputs/external_sar_rot_p2_tbd", "external_sar_rot_p2_tbd"),

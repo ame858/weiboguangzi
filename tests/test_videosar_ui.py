@@ -514,6 +514,8 @@ class V2ApiTest(TestCase):
             "rot_center_p2_tbd",
             "rot_soft_tbd",
             "rot_soft_tbd_tracked",
+            "rot_hr_causal",
+            "rot_hr_tbd",
         ):
             self.assertIn(det, boot["detectors"])
             self.assertNotEqual(boot["detector_labels"].get(det), det)

@@ -72,6 +72,8 @@ flowchart LR
 | `rot_center_p2_tbd` | `RotCenterP2TBDDetectorWrapper` | `rot_center_p2_causal` + `CausalAffineTBDTracker`（跨传感器泛化与低虚警抑噪） | `runs/p2_rot_center/weights/rot_center_p2_tbd.json` |
 | `rot_soft_tbd` | `RotSoftTBDDetectorWrapper` | `RotSoftTBDCenterNet`（`C4` 等变编码-解码 + `CausalEgoConvGRU` + 端到端可微 3 帧 `SoftTBDCostVolume` + 在线 GPU MWP/MAPS 物理耦合，`0.571M`，支持 TorchScript 导出） | `runs/p3_soft_tbd/weights/rot_soft_tbd.json` |
 | `rot_soft_tbd_tracked` | `RotSoftTBDTrackedDetectorWrapper` | `rot_soft_tbd` + 长程 `CausalAffineTBDTracker`（通用零滞后 `vel_lead=0.0`，兼顾 SNL 低虚警与多场景轨迹抑噪） | `runs/p3_soft_tbd/weights/rot_soft_tbd_tracked.json` |
+| `rot_hr_causal` | `RotHRCausalDetectorWrapper` | `RotHRCenterNet`（15 通道全滞后前端 + `C4LineContext` + 全分辨率 `stride=1` 残差融合 + `C4EquivariantBoxHead`，`0.585M`） | `runs/p4_rot_hr/weights/rot_hr_causal.json` |
+| `rot_hr_tbd` | `RotHRTBDDetectorWrapper` | `rot_hr_causal` + `CausalAffineTBDTracker`（零跨旋转掉点与低海杂波空场虚警） | `runs/p4_rot_hr/weights/rot_hr_tbd.json` |
 
 ### 4. 评测隔离、指标与标准化产物（`videosar/experiment.py`, `videosar/metrics.py`）
 - **域隔离保护**：`ExperimentRunner` 强制把实测结果写入 `metrics.json["real_blind_eval"]`，仿真消融写入 `metrics.json["synthetic_ablation"]`，代码层禁止跨域混池计算总均值。

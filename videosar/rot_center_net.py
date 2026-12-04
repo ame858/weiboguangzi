@@ -49,6 +49,26 @@ from videosar.metrics import BoxDetection
 ROT_OUT_STRIDE = 2
 
 
+def _rot90_2d(x: torch.Tensor, k: int) -> torch.Tensor:
+    """ONNX-compatible exact equivalent of ``torch.rot90(x, k=k, dims=(-2, -1))``."""
+    k = int(k) % 4
+    if k == 0:
+        return x
+    if k == 1:
+        return x.transpose(-2, -1).flip(-2)
+    if k == 2:
+        return x.flip((-2, -1))
+    return x.transpose(-2, -1).flip(-1)
+
+
+def _roll_ori(x: torch.Tensor, shift: int) -> torch.Tensor:
+    """ONNX-compatible exact equivalent of ``torch.roll(x, shifts=shift, dims=1)`` for 4-ori dim."""
+    s = int(shift) % 4
+    if s == 0:
+        return x
+    return torch.cat((x[:, -s:], x[:, :-s]), dim=1)
+
+
 class C4LiftConv2d(nn.Module):
     """Lift a scalar ``(B, C_in, H, W)`` feature map to a C4-equivariant ``(B, 4*C_out, H, W)`` map.
 
@@ -66,11 +86,8 @@ class C4LiftConv2d(nn.Module):
         nn.init.kaiming_normal_(self.weight, mode="fan_out", nonlinearity="relu")
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # Rotate canonical filter by 0, 90, 180, 270 deg CCW
-        w_stack = torch.cat(
-            [torch.rot90(self.weight, k=r, dims=(-2, -1)) for r in range(4)],
-            dim=0,
-        )  # (4 * c_out, c_in, k, k)
+        # Rotate canonical filter by 0, 90, 180, 270 deg CCW (ONNX-native ops)
+        w_stack = torch.cat([_rot90_2d(self.weight, r) for r in range(4)], dim=0)  # (4 * c_out, c_in, k, k)
         return F.conv2d(x, w_stack, bias=None, stride=self.stride, padding=self.padding)
 
 
@@ -92,9 +109,9 @@ class C4GroupConv2d(nn.Module):
         # For output orientation r, rotate spatial filter by r*90 deg CCW and roll input ori axis by +r
         blocks: List[torch.Tensor] = []
         for r in range(4):
-            w_r = torch.roll(self.weight, shifts=r, dims=1)
+            w_r = _roll_ori(self.weight, r)
             if r > 0 and self.kernel_size > 1:
-                w_r = torch.rot90(w_r, k=r, dims=(-2, -1))
+                w_r = _rot90_2d(w_r, r)
             blocks.append(w_r.reshape(self.c_out, 4 * self.c_in, self.kernel_size, self.kernel_size))
         w_full = torch.cat(blocks, dim=0)  # (4*c_out, 4*c_in, k, k)
         return F.conv2d(x, w_full, bias=None, stride=self.stride, padding=self.padding)

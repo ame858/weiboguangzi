@@ -1095,6 +1095,80 @@ class RotSoftTBDTrackedDetectorWrapper(RotSoftTBDDetectorWrapper):
         )
 
 
+class RotHRCausalDetectorWrapper(CausalShadowDetector):
+    """Registered adapter for Route C full-resolution ``stride=1`` C4-equivariant detector."""
+
+    name = "rot_hr_causal"
+
+    def __init__(
+        self,
+        checkpoint_path: str | Path = "runs/p4_rot_hr/weights/rot_hr_causal.json",
+        threshold: Optional[float] = None,
+        nms_iou: Optional[float] = None,
+        occupancy_power: Optional[float] = None,
+        tbd_enabled: bool = False,
+        tbd_vel_lead: Optional[float] = None,
+        use_affine: bool = True,
+        device: str = "auto",
+    ) -> None:
+        self.checkpoint_path = checkpoint_path
+        self.threshold = threshold
+        self.nms_iou = nms_iou
+        self.occupancy_power = occupancy_power
+        self.tbd_enabled = bool(tbd_enabled)
+        self.tbd_vel_lead = tbd_vel_lead
+        self.use_affine = bool(use_affine)
+        self.device = device
+        self._impl = None
+
+    def _get_impl(self):
+        if self._impl is None:
+            from videosar.rot_hr_center import RotHRCausalDetector
+
+            self._impl = RotHRCausalDetector(
+                checkpoint_path=self.checkpoint_path,
+                threshold=self.threshold,
+                nms_iou=self.nms_iou,
+                occupancy_power=self.occupancy_power,
+                tbd_enabled=self.tbd_enabled,
+                tbd_vel_lead=self.tbd_vel_lead,
+                use_affine=self.use_affine,
+                device=self.device,
+            )
+        return self._impl
+
+    def predict_sequence(self, frames: np.ndarray) -> List[List[BoxDetection]]:
+        return self._get_impl().predict_sequence(frames)
+
+
+class RotHRTBDDetectorWrapper(RotHRCausalDetectorWrapper):
+    """Registered adapter for full-resolution ``stride=1`` C4 detector + ``CausalAffineTBDTracker``."""
+
+    name = "rot_hr_tbd"
+
+    def __init__(
+        self,
+        checkpoint_path: str | Path = "runs/p4_rot_hr/weights/rot_hr_tbd.json",
+        threshold: Optional[float] = None,
+        nms_iou: Optional[float] = None,
+        occupancy_power: Optional[float] = None,
+        tbd_enabled: bool = True,
+        tbd_vel_lead: Optional[float] = None,
+        use_affine: bool = True,
+        device: str = "auto",
+    ) -> None:
+        super().__init__(
+            checkpoint_path=checkpoint_path,
+            threshold=threshold,
+            nms_iou=nms_iou,
+            occupancy_power=occupancy_power,
+            tbd_enabled=tbd_enabled,
+            tbd_vel_lead=tbd_vel_lead,
+            use_affine=use_affine,
+            device=device,
+        )
+
+
 DETECTOR_REGISTRY: Dict[str, Type[CausalShadowDetector]] = {
     "baseline": BaselineCausalDetector,
     "multi_interval_baseline": MultiIntervalBaselineDetector,
@@ -1112,6 +1186,8 @@ DETECTOR_REGISTRY: Dict[str, Type[CausalShadowDetector]] = {
     "rot_center_p2_tbd": RotCenterP2TBDDetectorWrapper,
     "rot_soft_tbd": RotSoftTBDDetectorWrapper,
     "rot_soft_tbd_tracked": RotSoftTBDTrackedDetectorWrapper,
+    "rot_hr_causal": RotHRCausalDetectorWrapper,
+    "rot_hr_tbd": RotHRTBDDetectorWrapper,
 }
 
 
