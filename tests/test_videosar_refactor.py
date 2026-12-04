@@ -1075,6 +1075,7 @@ class TestDetectorRegistry(unittest.TestCase):
         )
 
         self.assertIn("rot_soft_tbd", list_detectors())
+        self.assertIn("rot_soft_tbd_tracked", list_detectors())
 
         # 1. Differentiable MWP + MAPS layers: monotonic EVM and autograd flow
         torch.manual_seed(123)
@@ -1146,15 +1147,16 @@ class TestDetectorRegistry(unittest.TestCase):
             w_p = Path(tmp) / "soft_tbd.pt"
             m_p = Path(tmp) / "soft_tbd.json"
             save_soft_tbd_checkpoint(model.eval(), w_p, m_p, {"threshold": 0.15})
-            det = RotSoftTBDCausalDetector(checkpoint_path=m_p, device="cpu")
-            pa = det.predict_sequence(frames_a)
-            pb = det.predict_sequence(frames_b)
-            self.assertEqual(len(pa), 10)
-            for da, db in zip(pa[:7], pb[:7]):
-                self.assertEqual(
-                    [(d.x1, d.y1, d.x2, d.y2, d.score) for d in da],
-                    [(d.x1, d.y1, d.x2, d.y2, d.score) for d in db],
-                )
+            for tbd_flag in (False, True):
+                det = RotSoftTBDCausalDetector(checkpoint_path=m_p, tbd_enabled=tbd_flag, device="cpu")
+                pa = det.predict_sequence(frames_a)
+                pb = det.predict_sequence(frames_b)
+                self.assertEqual(len(pa), 10)
+                for da, db in zip(pa[:7], pb[:7]):
+                    self.assertEqual(
+                        [(d.x1, d.y1, d.x2, d.y2, d.score) for d in da],
+                        [(d.x1, d.y1, d.x2, d.y2, d.score) for d in db],
+                    )
 
 
 if __name__ == "__main__":

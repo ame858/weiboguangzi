@@ -22,9 +22,10 @@
 | `rot_center_tbd`（`0.562M` C4+GRU+TBD） | 复用 `rot_center_causal` | 0.16 | 0.0103 | 0.1187 | 0.044 | 0.090 | 0.0588 | 9.82 | **0.0318** | 0.0735 |
 | `rot_center_p2_tbd`（`0.562M` SAR-MAE+三源+TBD） | SAR-MAE + SNL/互斥 ICEYE | 0.16 | 0.0049 | 0.1206 | 0.042 | 0.061 | 0.0494 | 7.01 | 0.0191 | 0.0580 |
 | `rot_soft_tbd`（`0.571M` 端到端 Soft-TBD+在线物理） | P2 初始化 + 三源 + 在线 MWP/MAPS | 0.18 | 0.0028 | 0.0797 | 0.026 | 0.064 | 0.0372 | 11.71 | 0.0092 | 0.0396 |
+| `rot_soft_tbd_tracked`（`0.571M` Soft-TBD+长程 TBD，`vel_lead=0`） | 复用 `rot_soft_tbd` | 0.16 | 0.0043 | 0.1100 | 0.032 | 0.058 | 0.0415 | 8.67 | 0.0170 | 0.0523 |
 | `radar_center_synth`（圆周 Sim-to-Real） | 零 SNL 标注（28 段圆周旋转仿真） | — | 0.0016 | 0.0606 | — | — | — | 38.45 | 0.0106 | 0.0261 |
 
-> 补充说明：在 `radar_center_tbd` 上，MOT 指标相比 `radar_center_causal` 为 `IDF1: 0.0066 → 0.0174`、`HOTA: 0.0272 → 0.0313`、`DetA: 0.0508 → 0.0966`；`val 521–600` 区间最高达到 `mAP@0.5 = 0.0804 / mAP@0.3 = 0.3462`。单阶段 `C4` 等变 `rot_center_tbd` 的 `mAP@0.5` 跨旋转保持率（`test/val`）达 `59.2%`（高于 `radar_center_tbd` 的 `24.0%`），且在低虚警点取得全仓库最高 `Recall@1FA = 0.0318`；无外置跟踪器的端到端 `rot_soft_tbd` 在 SNL 上保持 `72.9%` 的 `mAP@0.3` 跨旋转保持率。详表见 [snl-center-tbd/REPORT.md](../deliverables/snl-center-tbd/REPORT.md)、[p1-rot-center/REPORT.md](../deliverables/p1-rot-center/REPORT.md)、[p2-sar-mae/REPORT.md](../deliverables/p2-sar-mae/REPORT.md)、[p3-soft-tbd/REPORT.md](../deliverables/p3-soft-tbd/REPORT.md) 与 [unified-tbd-sim2real/REPORT.md](../deliverables/unified-tbd-sim2real/REPORT.md)。
+> 补充说明：在 `radar_center_tbd` 上，MOT 指标相比 `radar_center_causal` 为 `IDF1: 0.0066 → 0.0174`、`HOTA: 0.0272 → 0.0313`、`DetA: 0.0508 → 0.0966`；`val 521–600` 区间最高达到 `mAP@0.5 = 0.0804 / mAP@0.3 = 0.3462`。单阶段 `C4` 等变 `rot_center_tbd` 的 `mAP@0.5` 跨旋转保持率（`test/val`）达 `59.2%`（高于 `radar_center_tbd` 的 `24.0%`），且在低虚警点取得全仓库最高 `Recall@1FA = 0.0318`；通用零滞后 `rot_soft_tbd_tracked` 的 `mAP@0.3` 跨旋转保持率达 **`87.6%`**（若开启 SNL 滞后补偿 `vel_lead=0.5`，SNL `mAP@0.3` 可达 `0.1357`）。详表见 [snl-center-tbd/REPORT.md](../deliverables/snl-center-tbd/REPORT.md)、[p1-rot-center/REPORT.md](../deliverables/p1-rot-center/REPORT.md)、[p2-sar-mae/REPORT.md](../deliverables/p2-sar-mae/REPORT.md)、[p3-soft-tbd/REPORT.md](../deliverables/p3-soft-tbd/REPORT.md) 与 [unified-tbd-sim2real/REPORT.md](../deliverables/unified-tbd-sim2real/REPORT.md)。
 
 ---
 
@@ -32,18 +33,18 @@
 
 严格区分 **`real` 空场背景虚警率（FA/帧，越低越好）** 与 **`synthetic` 弱阴影注入检测精度（`mAP@0.5 / mAP@0.3`，越高越好）**：
 
-| 场景 / 域 | 指标口径 | `spd_unet_causal` | `spd_unet_tbd` | `yolo11_p2_registered` | `yolo11_p2_tbd` | `rot_center_p2_tbd` | **`rot_soft_tbd`** |
+| 场景 / 域 | 指标口径 | `spd_unet_causal` | `spd_unet_tbd` | `yolo11_p2_tbd` | `rot_center_p2_tbd` | **`rot_soft_tbd`** | `rot_soft_tbd_tracked` |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `vsd_noisy_qatar` (`real`) | 空场 FA/帧 | 0.10 | 0.28 | 0.05 | **0.03** | 0.10 | 0.75 |
-| `vsd_noisy_australia` (`real`) | 空场 FA/帧 | **0.05** | 0.15 | 87.25 | 11.72 (`-86.6%`) | 1.38 | 4.17 |
-| `vsd_noisy_rotterdam` (`real`) | 空场 FA/帧 | 0.35 | 0.65 | 0.05 | **0.00** | 0.38 | 1.95 |
-| `iceye_6mc5kr` (`real`) | 空场 FA/帧 | **2.60** | 5.36 | 31.56 | 8.84 (`-72.0%`) | 13.84 | 10.20 |
-| `iceye_6qe022` (`real`) | 空场 FA/帧 | **0.00** | **0.00** | 2.40 | 1.24 | 0.60 | 0.36 |
-| `inj_vsd_noisy_qatar` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2304 / 0.3150 | 0.2764 / 0.4016 | 0.0664 / 0.1270 | 0.1592 / 0.2415 | 0.2020 / 0.5924 | **0.5810 / 0.7476** |
-| `inj_vsd_noisy_australia` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2356 / 0.3363 | 0.2092 / 0.3476 | — | 0.0121 / 0.0131 | 0.2462 / 0.5193 | **0.4961 / 0.7024** |
-| `inj_vsd_noisy_rotterdam` (`synthetic`) | `mAP@0.5 / 0.3` | 0.3190 / 0.4224 | 0.3651 / 0.5281 | 0.1331 / 0.1749 | 0.1288 / 0.2450 | 0.1816 / 0.5705 | **0.5651 / 0.7548** |
-| `inj_iceye_6mc5kr` (`synthetic`) | `mAP@0.5 / 0.3` | 0.1942 / 0.3019 | 0.2139 / 0.3602 | — | 0.1937 / 0.2746 | 0.2002 / 0.5575 | **0.5071 / 0.6890** |
-| `inj_iceye_6qe022` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2698 / 0.3997 | 0.3360 / 0.4845 | 0.1352 / 0.2408 | 0.1220 / 0.2810 | 0.2617 / 0.6048 | **0.5290 / 0.7470** |
+| `vsd_noisy_qatar` (`real`) | 空场 FA/帧 | 0.10 | 0.28 | **0.03** | 0.10 | 0.75 | 0.65 |
+| `vsd_noisy_australia` (`real`) | 空场 FA/帧 | **0.05** | 0.15 | 11.72 | 1.38 | 4.17 | 2.30 |
+| `vsd_noisy_rotterdam` (`real`) | 空场 FA/帧 | 0.35 | 0.65 | **0.00** | 0.38 | 1.95 | 1.38 |
+| `iceye_6mc5kr` (`real`) | 空场 FA/帧 | **2.60** | 5.36 | 8.84 | 13.84 | 10.20 | 19.36 |
+| `iceye_6qe022` (`real`) | 空场 FA/帧 | **0.00** | **0.00** | 1.24 | 0.60 | 0.36 | 0.96 |
+| `inj_vsd_noisy_qatar` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2304 / 0.3150 | 0.2764 / 0.4016 | 0.1592 / 0.2415 | 0.2020 / 0.5924 | **0.5810 / 0.7476** | 0.5324 / 0.6650 |
+| `inj_vsd_noisy_australia` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2356 / 0.3363 | 0.2092 / 0.3476 | 0.0121 / 0.0131 | 0.2462 / 0.5193 | **0.4961 / 0.7024** | 0.4275 / 0.6114 |
+| `inj_vsd_noisy_rotterdam` (`synthetic`) | `mAP@0.5 / 0.3` | 0.3190 / 0.4224 | 0.3651 / 0.5281 | 0.1288 / 0.2450 | 0.1816 / 0.5705 | **0.5651 / 0.7548** | 0.4662 / 0.6605 |
+| `inj_iceye_6mc5kr` (`synthetic`) | `mAP@0.5 / 0.3` | 0.1942 / 0.3019 | 0.2139 / 0.3602 | 0.1937 / 0.2746 | 0.2002 / 0.5575 | **0.5071 / 0.6890** | 0.4481 / 0.6200 |
+| `inj_iceye_6qe022` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2698 / 0.3997 | 0.3360 / 0.4845 | 0.1220 / 0.2810 | 0.2617 / 0.6048 | **0.5290 / 0.7470** | 0.4554 / 0.6587 |
 
 ---
 
@@ -61,14 +62,14 @@
 
 ### 2. Ka 频段 MAPS 多孔径盲校准与动目标去鬼影消融
 
-| 工况 | `spd_unet_causal` (`mAP@0.5 / 0.3`) | `spd_unet_tbd` (`mAP@0.5 / 0.3`) | `rot_soft_tbd` (`mAP@0.5 / 0.3`) |
-| :--- | ---: | ---: | ---: |
-| `maps_uncalibrated_err` | 0.4556 / 0.5644 | **0.4702 / 0.6053** | 0.2219 / 0.3959 |
-| `maps_mnis_cal_noghost` | 0.6064 / 0.6862 | **0.6305 / 0.7108** | 0.3336 / 0.5421 |
-| `maps_l1_cal_noghost` | 0.6072 / 0.6870 | **0.6276 / 0.7123** | 0.3322 / 0.5397 |
-| `maps_mnis_deghost` | 0.6081 / 0.6871 | **0.6290 / 0.7111** | 0.3343 / 0.5420 |
-| `maps_oracle_deghost` | 0.6119 / 0.6858 | **0.6237 / 0.7121** | 0.3481 / 0.5389 |
-| `maps_deghost_mwp_1khz` | 0.0210 / 0.0720 | 0.0273 / **0.0831** | **0.0336** / 0.0800 |
+| 工况 | `spd_unet_causal` (`mAP@0.5 / 0.3`) | `spd_unet_tbd` (`mAP@0.5 / 0.3`) | `rot_soft_tbd` (`mAP@0.5 / 0.3`) | `rot_soft_tbd_tracked` (`mAP@0.5 / 0.3`) |
+| :--- | ---: | ---: | ---: | ---: |
+| `maps_uncalibrated_err` | 0.4556 / 0.5644 | **0.4702 / 0.6053** | 0.2219 / 0.3959 | 0.2302 / 0.3984 |
+| `maps_mnis_cal_noghost` | 0.6064 / 0.6862 | **0.6305 / 0.7108** | 0.3336 / 0.5421 | 0.3406 / 0.5347 |
+| `maps_l1_cal_noghost` | 0.6072 / 0.6870 | **0.6276 / 0.7123** | 0.3322 / 0.5397 | 0.3501 / 0.5468 |
+| `maps_mnis_deghost` | 0.6081 / 0.6871 | **0.6290 / 0.7111** | 0.3343 / 0.5420 | 0.3492 / 0.5422 |
+| `maps_oracle_deghost` | 0.6119 / 0.6858 | **0.6237 / 0.7121** | 0.3481 / 0.5389 | 0.3667 / 0.5448 |
+| `maps_deghost_mwp_1khz` | 0.0210 / 0.0720 | 0.0273 / **0.0831** | **0.0336** / 0.0800 | 0.0327 / 0.0755 |
 
 ---
 

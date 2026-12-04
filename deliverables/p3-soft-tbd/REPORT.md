@@ -78,9 +78,16 @@
 | 检测器 | 外置跟踪器 | mAP@0.5 | mAP@0.3 | P@0.5 | R@0.5 | FA/帧 | Recall@1FA | Recall@5FA | `test/val` 保持率（`mAP@0.3`） |
 | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `rot_center_causal` | 无 | 0.0041 | 0.0340 | — | — | 10.99 | — | — | — |
-| `rot_soft_tbd`（单阶段无外置跟踪） | 无 | 0.0028 | 0.0797 | 0.026 | 0.064 | 11.71 | 0.0092 | 0.0396 | **72.9%** |
+| `rot_soft_tbd`（单阶段无外置跟踪） | 无 | 0.0028 | 0.0797 | 0.026 | 0.064 | 11.71 | 0.0092 | 0.0396 | 72.9% |
+| **`rot_soft_tbd_tracked`**（`vel_lead=0.0` 通用零滞后） | 有 | 0.0043 | 0.1100 | 0.032 | 0.058 | 8.67 | 0.0170 | 0.0523 | **87.6%** |
+| `rot_soft_tbd_tracked`（`vel_lead=0.5` SNL 滞后补偿） | 有 | 0.0040 | **0.1357** | 0.033 | 0.059 | 8.66 | 0.0134 | 0.0502 | 73.5% |
 | `rot_center_p2_tbd` | 有 | 0.0049 | 0.1206 | 0.042 | 0.061 | 7.01 | 0.0191 | 0.0580 | 75.4% |
 | `radar_center_tbd` | 有 | **0.0193** | **0.1885** | **0.108** | **0.152** | **6.25** | 0.0205 | **0.1343** | 54.4% |
+
+> **叠加长程仿射 TBD（`rot_soft_tbd_tracked`，通用默认 `vel_lead=0.0`，脚本 [`scripts/calibrate_p3_soft_tbd_tracker.py`](../../scripts/calibrate_p3_soft_tbd_tracker.py)）全维度对照**：
+> - **SNL `617–899`**：零滞后配置将 `rot_soft_tbd` 的 `mAP@0.5` 提升 `+53.6%`（`0.0028 → 0.0043`）、`mAP@0.3` 提升 `+38.0%`（`0.0797 → 0.1100`）、`Recall@1FA` 提升 **`+84.8%`**（`0.0092 → 0.0170`）、`FA/帧` 降低 `-26.0%`（`11.71 → 8.67`），且 `test/val` 保持率达 **`87.6%`**；若针对 SNL 实测标注滞后开启 `vel_lead=0.5`，`mAP@0.3` 可进一步达 **`0.1357`**（单阶段 `C4` 族最高），但在零滞后仿真序列上会引入半帧框偏移，因此默认注册锁定 `vel_lead=0.0`。
+> - **外部 5 景盲测（[`external-sar-eval-rot-soft-tbd-tracked/REPORT.md`](../external-sar-eval-rot-soft-tbd-tracked/REPORT.md)）**：3 景 VSDFormer 真实空场虚警全部压降（`vsd_noisy_qatar`: `0.75 → 0.65`、`vsd_noisy_australia`: `4.17 → 2.30 (-44.8%)`、`vsd_noisy_rotterdam`: `1.95 → 1.38 (-29.2%)`），同时 5 景弱阴影注入保持 `mAP@0.5 = 0.4275–0.5324 / mAP@0.3 = 0.6114–0.6650`（全面高于 `rot_center_p2_tbd`）；仅 `ICEYE_6MC5KR` 空场因低分海杂波尾迹被 `tbd_probe` 放行升至 `19.36/帧`。
+> - **MWP & MAPS 消融（[`mwp-coherent-ablation-rot-soft-tbd-tracked/REPORT.md`](../mwp-coherent-ablation-rot-soft-tbd-tracked/REPORT.md) / [`maps-p2-rot-soft-tbd-tracked/REPORT.md`](../maps-p2-rot-soft-tbd-tracked/REPORT.md)）**：MAPS 全部 5 项无 MWP 工况 `mAP@0.5` 均进一步提升（`maps_mnis_deghost`: `0.3343 → 0.3492`，测速 MAE `2.63 → 2.45 m/s`；`maps_oracle_deghost`: `0.3481 → 0.3667`），`maps_deghost_mwp_1khz` 保持 `0.0327`；MWP `50 Hz` 提升至 `0.4356`，`1 kHz` 保持 `0.3497`。
 
 ### 5. TorchScript 导出一致性与流式吞吐（RTX 4070 Laptop GPU，AMP FP16）
 

@@ -28,8 +28,19 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from videosar.center_causal import ALIGNED_LAGS, CausalAffineStack, fuse_center_maps, local_gain_view
-from videosar.gpu_ops import build_base_pixel_grid, resolve_torch_device, warp_affine_batch_torch
+from videosar.center_causal import (
+    ALIGNED_LAGS,
+    CausalAffineStack,
+    CausalAffineTBDTracker,
+    fuse_center_maps,
+    local_gain_view,
+)
+from videosar.gpu_ops import (
+    affine_stack_to_rgb_pair_torch,
+    build_base_pixel_grid,
+    resolve_torch_device,
+    warp_affine_batch_torch,
+)
 from videosar.metrics import BoxDetection
 from videosar.rot_center_net import (
     ROT_OUT_STRIDE,
@@ -330,7 +341,7 @@ def load_soft_tbd_checkpoint(
 
 
 class RotSoftTBDCausalDetector:
-    """Strictly causal end-to-end differentiable Soft-TBD detector."""
+    """Strictly causal end-to-end differentiable Soft-TBD detector (with optional long-horizon TBD)."""
 
     def __init__(
         self,
@@ -339,6 +350,8 @@ class RotSoftTBDCausalDetector:
         threshold: Optional[float] = None,
         nms_iou: Optional[float] = None,
         occupancy_power: Optional[float] = None,
+        tbd_enabled: Optional[bool] = None,
+        tbd_vel_lead: Optional[float] = None,
         use_affine: bool = True,
         device: str = "auto",
     ) -> None:
@@ -364,6 +377,10 @@ class RotSoftTBDCausalDetector:
         )
         self.use_affine = bool(self.meta.get("use_affine", use_affine))
         self.lags = tuple(int(k) for k in self.meta.get("lags", ALIGNED_LAGS))
+        self.tbd_enabled = bool(tbd_enabled if tbd_enabled is not None else self.meta.get("tbd_enabled", False))
+        self.tbd_config: Dict[str, object] = dict(self.meta.get("tbd_config", {}))
+        if tbd_vel_lead is not None:
+            self.tbd_config["vel_lead"] = float(tbd_vel_lead)
 
     def predict_sequence(self, frames: np.ndarray) -> List[List[BoxDetection]]:
         arr = np.asarray(frames)
@@ -371,6 +388,30 @@ class RotSoftTBDCausalDetector:
             raise ValueError(f"Expected (T, H, W) sequence, got {arr.shape}")
         t_len, h, w = arr.shape
         aligner = CausalAffineStack(lags=self.lags, use_affine=self.use_affine, device=self.device)
+        tbd_tracker = None
+        if self.tbd_enabled:
+            cand_min = float(self.tbd_config.get("cand_min", 0.03))
+            tbd_tracker = CausalAffineTBDTracker(
+                cand_min=cand_min,
+                out_thresh=float(self.tbd_config.get("out_thresh", self.threshold)),
+                init_gate_px=float(self.tbd_config.get("init_gate_px", 15.0)),
+                track_gate_px=float(self.tbd_config.get("track_gate_px", 8.5)),
+                max_age=int(self.tbd_config.get("max_age", 4)),
+                min_disp_gnd=float(self.tbd_config.get("min_disp_gnd", 2.5)),
+                min_speed_gnd=float(self.tbd_config.get("min_speed_gnd", 0.6)),
+                box_smooth=float(self.tbd_config.get("box_smooth", 0.50)),
+                vel_lead=float(self.tbd_config.get("vel_lead", 0.0)),
+                coast_frames=int(self.tbd_config.get("coast_frames", 1)),
+                tbd_probe=bool(self.tbd_config.get("tbd_probe", True)),
+                unconf_mult=float(self.tbd_config.get("unconf_mult", 0.60)),
+                static_mult=float(self.tbd_config.get("static_mult", 0.25)),
+                boost_coeff=float(self.tbd_config.get("boost_coeff", 0.05)),
+                post_nms_iou=float(self.tbd_config.get("post_nms_iou", 0.40)),
+            )
+            decode_min = float(self.tbd_config.get("center_decode_thresh", cand_min))
+        else:
+            decode_min = self.threshold
+
         use_amp = self.device.type == "cuda"
         gh, gw = (h + 1) // self.model.out_stride, (w + 1) // self.model.out_stride
         s2_grid = build_base_pixel_grid(gh, gw, self.device, dtype=torch.float32)
@@ -418,10 +459,31 @@ class RotSoftTBDCausalDetector:
                     pred_f,
                     h,
                     w,
-                    score_thresh=self.threshold,
+                    score_thresh=decode_min,
                     nms_iou=self.nms_iou,
                     occupancy_power=self.occupancy_power,
                 )
+
+                if tbd_tracker is not None:
+                    _, _, shadow_maps = affine_stack_to_rgb_pair_torch(
+                        stack_t,
+                        need_unsigned=False,
+                        need_signed=False,
+                        return_shadow_maps=True,
+                    )
+                    boxes, scores, track_ids = tbd_tracker.update(
+                        aligner.last_step_matrix,
+                        boxes,
+                        scores,
+                        h,
+                        w,
+                        shadow_maps=shadow_maps,
+                        center_map=pred_f,
+                        model=self.model.base,  # type: ignore[arg-type]
+                    )
+                else:
+                    track_ids = np.full(len(boxes), -1, dtype=int)
+
                 frame_id = t + 1
                 results.append(
                     [
@@ -433,11 +495,11 @@ class RotSoftTBDCausalDetector:
                             y2=float(b[3]),
                             score=float(sc),
                             class_id=0,
-                            track_id=-1,
+                            track_id=int(tid) if tid is not None else -1,
                             cx=0.5 * float(b[0] + b[2]),
                             cy=0.5 * float(b[1] + b[3]),
                         )
-                        for b, sc in zip(boxes, scores, strict=True)
+                        for b, sc, tid in zip(boxes, scores, track_ids, strict=True)
                     ]
                 )
         return results

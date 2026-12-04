@@ -1032,6 +1032,8 @@ class RotSoftTBDDetectorWrapper(CausalShadowDetector):
         threshold: Optional[float] = None,
         nms_iou: Optional[float] = None,
         occupancy_power: Optional[float] = None,
+        tbd_enabled: bool = False,
+        tbd_vel_lead: Optional[float] = None,
         use_affine: bool = True,
         device: str = "auto",
     ) -> None:
@@ -1039,6 +1041,8 @@ class RotSoftTBDDetectorWrapper(CausalShadowDetector):
         self.threshold = threshold
         self.nms_iou = nms_iou
         self.occupancy_power = occupancy_power
+        self.tbd_enabled = bool(tbd_enabled)
+        self.tbd_vel_lead = tbd_vel_lead
         self.use_affine = bool(use_affine)
         self.device = device
         self._impl = None
@@ -1052,6 +1056,8 @@ class RotSoftTBDDetectorWrapper(CausalShadowDetector):
                 threshold=self.threshold,
                 nms_iou=self.nms_iou,
                 occupancy_power=self.occupancy_power,
+                tbd_enabled=self.tbd_enabled,
+                tbd_vel_lead=self.tbd_vel_lead,
                 use_affine=self.use_affine,
                 device=self.device,
             )
@@ -1059,6 +1065,34 @@ class RotSoftTBDDetectorWrapper(CausalShadowDetector):
 
     def predict_sequence(self, frames: np.ndarray) -> List[List[BoxDetection]]:
         return self._get_impl().predict_sequence(frames)
+
+
+class RotSoftTBDTrackedDetectorWrapper(RotSoftTBDDetectorWrapper):
+    """Registered adapter for ``rot_soft_tbd`` + long-horizon ``CausalAffineTBDTracker``."""
+
+    name = "rot_soft_tbd_tracked"
+
+    def __init__(
+        self,
+        checkpoint_path: str | Path = "runs/p3_soft_tbd/weights/rot_soft_tbd_tracked.json",
+        threshold: Optional[float] = None,
+        nms_iou: Optional[float] = None,
+        occupancy_power: Optional[float] = None,
+        tbd_enabled: bool = True,
+        tbd_vel_lead: Optional[float] = None,
+        use_affine: bool = True,
+        device: str = "auto",
+    ) -> None:
+        super().__init__(
+            checkpoint_path=checkpoint_path,
+            threshold=threshold,
+            nms_iou=nms_iou,
+            occupancy_power=occupancy_power,
+            tbd_enabled=tbd_enabled,
+            tbd_vel_lead=tbd_vel_lead,
+            use_affine=use_affine,
+            device=device,
+        )
 
 
 DETECTOR_REGISTRY: Dict[str, Type[CausalShadowDetector]] = {
@@ -1077,6 +1111,7 @@ DETECTOR_REGISTRY: Dict[str, Type[CausalShadowDetector]] = {
     "rot_center_p2_causal": RotCenterP2CausalDetectorWrapper,
     "rot_center_p2_tbd": RotCenterP2TBDDetectorWrapper,
     "rot_soft_tbd": RotSoftTBDDetectorWrapper,
+    "rot_soft_tbd_tracked": RotSoftTBDTrackedDetectorWrapper,
 }
 
 

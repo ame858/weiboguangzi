@@ -26,7 +26,7 @@
 - **高分辨率小目标框检测与跟踪**：`yolo11_p2_registered`（因果配准 3 通道 + `384×384` 重叠切块 YOLO11s-P2）、`yolo11_p2_tracked`、`yolo11_p2_tbd`
 - **时序分割与中心点检测**：`unet_temporal_causal`（5 通道因果 U-Net）、`spd_unet_causal`（8 通道因果配准 + 无损 SPD-Conv U-Net）、`spd_unet_tbd`
 - **因果仿射稳像融合与 TBD**：`radar_center_causal`（LK-RANSAC 仿射配准 + `tiny_wide RadarCenterNet` + YOLO11s-P2 Affine/Signed WBF 融合）、`radar_center_tbd`（`CausalAffineTBDTracker` 轨迹重打分与滑行）
-- **单阶段旋转等变与端到端 Soft-TBD 网络**：`rot_center_causal`（精确 `C4` 群等变编码-解码 + `CausalEgoConvGRU` + `Center-NWD` 头）、`rot_center_tbd`（叠加 `CausalAffineTBDTracker`）、`rot_center_p2_causal` / `rot_center_p2_tbd`（多源 SAR-MAE 自监督预训练 + 跨传感器三源微调）、`rot_soft_tbd`（内嵌可微 `C4` 等变 Soft-TBD 轨迹体素 + 在线 GPU MWP/MAPS 物理耦合，支持 TorchScript 流式导出）
+- **单阶段旋转等变与端到端 Soft-TBD 网络**：`rot_center_causal`（精确 `C4` 群等变编码-解码 + `CausalEgoConvGRU` + `Center-NWD` 头）、`rot_center_tbd`（叠加 `CausalAffineTBDTracker`）、`rot_center_p2_causal` / `rot_center_p2_tbd`（多源 SAR-MAE 自监督预训练 + 跨传感器三源微调）、`rot_soft_tbd` / `rot_soft_tbd_tracked`（内嵌可微 `C4` 等变 Soft-TBD 轨迹体素 + 在线 GPU MWP/MAPS 物理耦合与长程仿射 TBD，支持 TorchScript 流式导出）
 
 ---
 
