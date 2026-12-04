@@ -1059,6 +1059,103 @@ class TestDetectorRegistry(unittest.TestCase):
                 y1 = det_net(torch.rot90(x[:1], k=1, dims=(-2, -1)))
                 self.assertLess(float((y1[:, 0] - torch.rot90(y0[:, 0], k=1, dims=(-2, -1))).abs().max().item()), 2e-3)
 
+    def test_p3_diff_physics_mwp_maps_and_soft_tbd_causality_export(self) -> None:
+        import torch
+        from videosar.detectors import list_detectors
+        from videosar.diff_physics import (
+            DifferentiableMAPSLayer,
+            DifferentiableMWPLayer,
+            DifferentiableMWPMAPSLayer,
+        )
+        from videosar.soft_tbd import (
+            ExportableRotSoftTBDStep,
+            RotSoftTBDCausalDetector,
+            RotSoftTBDCenterNet,
+            save_soft_tbd_checkpoint,
+        )
+
+        self.assertIn("rot_soft_tbd", list_detectors())
+
+        # 1. Differentiable MWP + MAPS layers: monotonic EVM and autograd flow
+        torch.manual_seed(123)
+        x_in = torch.rand(2, 1, 64, 64, requires_grad=True)
+        mwp = DifferentiableMWPLayer(prf_hz=1000.0)
+        y_id, info_id = mwp(x_in, linewidth_hz=0.0, include_mzm=False, include_noise=False)
+        y_mid, info_mid = mwp(x_in, linewidth_hz=500.0)
+        y_hi, info_hi = mwp(x_in, linewidth_hz=20000.0)
+        self.assertEqual(info_id["mwp_evm_rms"], 0.0)
+        self.assertGreater(info_mid["mwp_evm_rms"], 0.0)
+        self.assertGreater(info_hi["mwp_evm_rms"], info_mid["mwp_evm_rms"])
+        y_mid.mean().backward()
+        self.assertIsNotNone(x_in.grad)
+        self.assertGreater(float(x_in.grad.abs().sum().item()), 0.0)
+
+        x_maps = torch.rand(2, 3, 64, 64, requires_grad=True)
+        phys = DifferentiableMWPMAPSLayer(prf_hz=1000.0, num_channels=3)
+        y_phys, _ = phys(x_maps, linewidth_hz=1000.0, maps_phase_err_rad=0.4, maps_amp_err=0.05)
+        self.assertEqual(tuple(y_phys.shape), (2, 3, 64, 64))
+        self.assertGreaterEqual(float(y_phys.min().item()), 0.0)
+        self.assertLessEqual(float(y_phys.max().item()), 1.0)
+        y_phys.mean().backward()
+        self.assertGreater(float(x_maps.grad.abs().sum().item()), 0.0)
+
+        # 2. RotSoftTBDCenterNet exact C4 equivariance across 2 causal steps (with active Soft-TBD weights)
+        torch.manual_seed(124)
+        model = RotSoftTBDCenterNet(base_ori_ch=8, use_gru=True, use_dual_pool=True).eval()
+        with torch.no_grad():
+            model.soft_tbd.out_proj.weight.normal_(0.0, 0.2)
+            model.soft_tbd.out_proj.bias.fill_(0.05)
+        s0 = torch.rand(1, 7, 64, 64)
+        s1 = torch.rand(1, 7, 64, 64)
+        with torch.inference_mode():
+            _, st0, pr0 = model.forward_step(s0)
+            p1, _, _ = model.forward_step(s1, prev_state=st0, prev_probs=pr0)
+            for k in (1, 2, 3):
+                _, st0_r, pr0_r = model.forward_step(torch.rot90(s0, k=k, dims=(-2, -1)))
+                p1_r, _, _ = model.forward_step(
+                    torch.rot90(s1, k=k, dims=(-2, -1)),
+                    prev_state=st0_r,
+                    prev_probs=pr0_r,
+                )
+                self.assertLess(
+                    float((p1_r[:, 0] - torch.rot90(p1[:, 0], k=k, dims=(-2, -1))).abs().max().item()),
+                    2e-3,
+                )
+
+        # 3. ExportableRotSoftTBDStep TorchScript trace & numerical parity
+        wrapper = ExportableRotSoftTBDStep(model).eval()
+        z_st = torch.zeros(1, 32, 32, 32)
+        z_pr = torch.zeros(1, 2, 32, 32)
+        eye_m = torch.tensor([[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]], dtype=torch.float32)
+        with torch.inference_mode():
+            traced = torch.jit.trace(wrapper, (s0, z_st, z_pr, eye_m), strict=False)
+            tp0, tst0, tpr0 = traced(s0, z_st, z_pr, eye_m)
+            tp1, _, _ = traced(s1, tst0, tpr0, eye_m)
+            ep0, est0, epr0 = model.forward_step(s0)
+            ep1, _, _ = model.forward_step(s1, prev_state=est0, prev_probs=epr0)
+            self.assertLess(float((tp0 - ep0).abs().max().item()), 1e-4)
+            self.assertLess(float((tp1 - ep1).abs().max().item()), 1e-4)
+
+        # 4. Strict streaming causality through RotSoftTBDCausalDetector
+        rng = np.random.default_rng(125)
+        frames_a = rng.integers(50, 170, size=(10, 64, 64), dtype=np.uint8)
+        frames_a[4, 24:32, 20:28] = 10
+        frames_b = frames_a.copy()
+        frames_b[7:] = 240
+        with tempfile.TemporaryDirectory() as tmp:
+            w_p = Path(tmp) / "soft_tbd.pt"
+            m_p = Path(tmp) / "soft_tbd.json"
+            save_soft_tbd_checkpoint(model.eval(), w_p, m_p, {"threshold": 0.15})
+            det = RotSoftTBDCausalDetector(checkpoint_path=m_p, device="cpu")
+            pa = det.predict_sequence(frames_a)
+            pb = det.predict_sequence(frames_b)
+            self.assertEqual(len(pa), 10)
+            for da, db in zip(pa[:7], pb[:7]):
+                self.assertEqual(
+                    [(d.x1, d.y1, d.x2, d.y2, d.score) for d in da],
+                    [(d.x1, d.y1, d.x2, d.y2, d.score) for d in db],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

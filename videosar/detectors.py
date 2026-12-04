@@ -1021,6 +1021,46 @@ class RotCenterP2TBDDetectorWrapper(RotCenterCausalDetectorWrapper):
         )
 
 
+class RotSoftTBDDetectorWrapper(CausalShadowDetector):
+    """Registered adapter for P3 end-to-end differentiable Soft-TBD detector."""
+
+    name = "rot_soft_tbd"
+
+    def __init__(
+        self,
+        checkpoint_path: str | Path = "runs/p3_soft_tbd/weights/rot_soft_tbd.json",
+        threshold: Optional[float] = None,
+        nms_iou: Optional[float] = None,
+        occupancy_power: Optional[float] = None,
+        use_affine: bool = True,
+        device: str = "auto",
+    ) -> None:
+        self.checkpoint_path = checkpoint_path
+        self.threshold = threshold
+        self.nms_iou = nms_iou
+        self.occupancy_power = occupancy_power
+        self.use_affine = bool(use_affine)
+        self.device = device
+        self._impl = None
+
+    def _get_impl(self):
+        if self._impl is None:
+            from videosar.soft_tbd import RotSoftTBDCausalDetector
+
+            self._impl = RotSoftTBDCausalDetector(
+                checkpoint_path=self.checkpoint_path,
+                threshold=self.threshold,
+                nms_iou=self.nms_iou,
+                occupancy_power=self.occupancy_power,
+                use_affine=self.use_affine,
+                device=self.device,
+            )
+        return self._impl
+
+    def predict_sequence(self, frames: np.ndarray) -> List[List[BoxDetection]]:
+        return self._get_impl().predict_sequence(frames)
+
+
 DETECTOR_REGISTRY: Dict[str, Type[CausalShadowDetector]] = {
     "baseline": BaselineCausalDetector,
     "multi_interval_baseline": MultiIntervalBaselineDetector,
@@ -1036,6 +1076,7 @@ DETECTOR_REGISTRY: Dict[str, Type[CausalShadowDetector]] = {
     "rot_center_tbd": RotCenterTBDDetectorWrapper,
     "rot_center_p2_causal": RotCenterP2CausalDetectorWrapper,
     "rot_center_p2_tbd": RotCenterP2TBDDetectorWrapper,
+    "rot_soft_tbd": RotSoftTBDDetectorWrapper,
 }
 
 

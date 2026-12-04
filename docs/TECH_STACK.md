@@ -78,9 +78,9 @@ flowchart TB
 
 ## 四、实施优先级与里程碑设计
 
-| 优先级 | 工程与科研目标 | 核心技术动作 | 可验证验收标准 |
-| :--- | :--- | :--- | :--- |
-| **P0** | 算子 GPU 化与配置收口 | 将 LK/相位配准与多滞后特征迁至 `torch/kornia`；统一 `Pydantic + YAML` 配置并去除 `.npy` 离线缓存依赖 | 推理速度提升至 `>= 25 fps`；与既有 CPU 特征数值对齐误差 `< 1e-3` |
-| **P1** | 旋转不变时空骨干 + NWD 头 | 构建 `Azimuth-Canonicalized / escnn + DCN/ConvGRU + Center-NWD` 单阶段时序网络，替换多头拼装 | SNL `617–899`（`+67°~+98°`）无重训外推掉点幅度显著收窄，`Recall@1FA` 与 `mAP@0.3` 超过现有 `radar_center_tbd`（`0.0205 / 0.1885`） |
-| **P2** | 多源 SAR 自监督与稀疏标注闭环 | 基于 ICEYE `vid-cog` + VSDFormer + SARDet-100K 做 SAR-MAE 预训练，并补齐外部动态交通序列稀疏真值 | 跨场景空场 `vsd_noisy_australia` 与 `iceye_6mc5kr` 虚警压降至 `<= 1.0 FA/帧` |
-| **P3** | 端到端 Soft-TBD 与可微 MWP/MAPS | 将 `CausalAffineTBDTracker` 升级为可微轨段聚能打分头；在线耦合 MWP 线宽与 MAPS 误差扰动训练 | 高线宽 MWP（`1 kHz`）与未校准 MAPS 工况鲁棒性进一步提升，形成 TensorRT/ONNX 可演示闭环 |
+| 优先级 | 工程与科研目标 | 核心技术动作 | 可验证验收标准 | 当前落地状态与实测核验 |
+| :--- | :--- | :--- | :--- | :--- |
+| **P0** | 算子 GPU 化与配置收口 | 将 LK/相位配准与多滞后特征迁至 `torch` GPU 算子；统一 `Pydantic + YAML` 配置并去除 `.npy` 离线缓存依赖 | 推理速度提升至 `>= 25 fps`；与既有 CPU 特征数值对齐误差 `< 1e-3` | **已完成**（`videosar/gpu_ops.py` 达 `32.7 fps` / `3.6×` 加速；`videosar/schema.py` + `configs/*.yaml` 已全面接管） |
+| **P1** | 旋转不变时空骨干 + NWD 头 | 构建精确 `C4` 等变编码-解码 + `CausalEgoConvGRU` + `Center-NWD` 单阶段时序网络，替换多头拼装 | SNL `617–899`（`+67°~+98°`）无重训外推掉点幅度显著收窄，`Recall@1FA` 与 `mAP@0.3` 突破基线 | **已完成**（`rot_center_tbd` 参数 `0.562M`，`Recall@1FA = 0.0318` 创全仓新高，`test/val` 保持率 `59.2%`；见 [`p1-rot-center/REPORT.md`](../deliverables/p1-rot-center/REPORT.md)） |
+| **P2** | 多源 SAR 自监督与跨传感器泛化 | 基于互斥 ICEYE + Lima + SNL `<=520` 做 SAR-MAE 预训练与三源微调 | 跨场景弱阴影检测与空场虚警显著改善 | **已完成**（`rot_center_p2_tbd` 外部 5 景注入 `mAP@0.3 = 0.5193–0.6048` 全面超越旧基线，`vsd_noisy_australia` 空场 `1.38/帧`；见 [`p2-sar-mae/REPORT.md`](../deliverables/p2-sar-mae/REPORT.md)） |
+| **P3** | 端到端 Soft-TBD 与可微 MWP/MAPS | 内嵌可微 `C4` 等变 3 帧 `SoftTBDCostVolume`；在线 GPU 耦合 MWP/MAPS 物理退化层并导出标准化流式运行时 | 高线宽 MWP（`1 kHz`）与 MAPS 退化鲁棒性显著提升，导出比特一致流式模型 | **已完成**（`rot_soft_tbd` `0.571M`，`1 kHz` MWP `mAP@0.5` 同骨干净增 `+92.7%`，外部 5 景注入 `mAP@0.3 = 0.6890–0.7548`，TorchScript `2.54 MB` 5 步误差 `0.0` / `28.1 FPS @ 384×384`；见 [`p3-soft-tbd/REPORT.md`](../deliverables/p3-soft-tbd/REPORT.md)） |

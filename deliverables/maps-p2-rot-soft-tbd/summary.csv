@@ -1,0 +1,7 @@
+split_name,domain,num_frames,num_gt,num_pred,map_50,map_30,precision_50,recall_50,fa_per_frame_50,recall_at_1_fa,mota,idf1,hota,id_switches,condition_tag,pixel_f1,region_iou,avg_frame_time_ms,speed_mae_mps
+maps_uncalibrated_err,synthetic,144,1046,885,0.2219,0.3959,0.4000,0.3384,3.6875,0.2180,-0.0583,0.2521,0.2014,55,maps_uncalibrated_err,0.0000,0.0000,,2.8457
+maps_mnis_cal_noghost,synthetic,144,1046,860,0.3336,0.5421,0.5198,0.4273,2.8681,0.3499,0.1214,0.3575,0.2729,50,maps_mnis_cal_noghost,0.0000,0.0000,,2.5994
+maps_l1_cal_noghost,synthetic,144,1046,838,0.3322,0.5397,0.5358,0.4293,2.7014,0.3260,0.1415,0.3772,0.2735,48,maps_l1_cal_noghost,0.0000,0.0000,,2.5175
+maps_mnis_deghost,synthetic,144,1046,857,0.3343,0.5420,0.5204,0.4264,2.8542,0.3595,0.1233,0.3566,0.2761,54,maps_mnis_deghost,0.0000,0.0000,,2.6334
+maps_oracle_deghost,synthetic,144,1046,857,0.3481,0.5389,0.5414,0.4436,2.7292,0.3499,0.1616,0.3880,0.2882,44,maps_oracle_deghost,0.0000,0.0000,,2.3635
+maps_deghost_mwp_1khz,synthetic,144,1046,707,0.0336,0.0800,0.1556,0.1052,4.1458,0.0497,-0.2342,0.0777,0.0785,15,maps_deghost_mwp_1khz,0.0000,0.0000,,3.4108
