@@ -1013,6 +1013,52 @@ class TestDetectorRegistry(unittest.TestCase):
                         [(d.x1, d.y1, d.x2, d.y2, d.score) for d in db],
                     )
 
+    def test_p2_sar_mae_guard_loss_and_weight_transfer(self) -> None:
+        import torch
+        from videosar.rot_center_net import RotCausalCenterNet
+        from videosar.sar_mae import (
+            SARMAEModel,
+            apply_causal_sar_mask,
+            assert_not_held_out_external,
+            load_sar_mae_into_rot_center,
+            sar_mae_loss,
+            save_sar_mae_encoder,
+        )
+
+        # Anti-leakage guard must reject all 5 held-out external benchmark scenes
+        for forbidden in (
+            "iceye-open/ICEYE_6MC5KR_VID.mp4",
+            "iceye-open/ICEYE_6QE022_VID.mp4",
+            "vsdformer/Noisy_Qatar.mp4",
+            "vsdformer/Noisy_Australia.mp4",
+            "vsdformer/Noisy_Rotterdam.mp4",
+        ):
+            with self.assertRaises(ValueError):
+                assert_not_held_out_external(forbidden)
+        self.assertEqual(assert_not_held_out_external("iceye-open/ICEYE_9G3MZC_VID.mp4").name, "ICEYE_9G3MZC_VID.mp4")
+
+        torch.manual_seed(91)
+        mae = SARMAEModel(base_ori_ch=8, use_dual_pool=True)
+        x = torch.rand(2, 7, 64, 64)
+        masked_x, m = apply_causal_sar_mask(x, mask_ratio=0.5, block_size=8)
+        pred = mae(masked_x)
+        self.assertEqual(tuple(pred.shape), (2, 2, 64, 64))
+        loss = sar_mae_loss(pred, x, m)
+        self.assertTrue(math.isfinite(float(loss.detach().item())))
+        loss.backward()
+        self.assertTrue(any(p.grad is not None and float(p.grad.abs().sum().item()) > 0.0 for p in mae.parameters()))
+
+        # Weight transfer into RotCausalCenterNet preserves exact C4 equivariance
+        with tempfile.TemporaryDirectory() as tmp:
+            wp = save_sar_mae_encoder(mae, Path(tmp) / "mae_enc.pt", metadata={"test": True})
+            det_net = RotCausalCenterNet(base_ori_ch=8, use_gru=True, use_dual_pool=True).eval()
+            n_loaded = load_sar_mae_into_rot_center(det_net, wp)
+            self.assertGreater(n_loaded, 20)
+            with torch.inference_mode():
+                y0 = det_net(x[:1])
+                y1 = det_net(torch.rot90(x[:1], k=1, dims=(-2, -1)))
+                self.assertLess(float((y1[:, 0] - torch.rot90(y0[:, 0], k=1, dims=(-2, -1))).abs().max().item()), 2e-3)
+
 
 if __name__ == "__main__":
     unittest.main()

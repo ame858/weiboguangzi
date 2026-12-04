@@ -965,6 +965,62 @@ class RotCenterTBDDetectorWrapper(RotCenterCausalDetectorWrapper):
         )
 
 
+class RotCenterP2CausalDetectorWrapper(RotCenterCausalDetectorWrapper):
+    """Registered adapter for P2 SAR-MAE pretrained multi-source ``RotCausalCenterNet``."""
+
+    name = "rot_center_p2_causal"
+
+    def __init__(
+        self,
+        checkpoint_path: str | Path = "runs/p2_rot_center/weights/rot_center_p2_causal.json",
+        threshold: Optional[float] = None,
+        nms_iou: Optional[float] = None,
+        occupancy_power: Optional[float] = None,
+        tbd_enabled: bool = False,
+        tbd_vel_lead: Optional[float] = None,
+        use_affine: bool = True,
+        device: str = "auto",
+    ) -> None:
+        super().__init__(
+            checkpoint_path=checkpoint_path,
+            threshold=threshold,
+            nms_iou=nms_iou,
+            occupancy_power=occupancy_power,
+            tbd_enabled=tbd_enabled,
+            tbd_vel_lead=tbd_vel_lead,
+            use_affine=use_affine,
+            device=device,
+        )
+
+
+class RotCenterP2TBDDetectorWrapper(RotCenterCausalDetectorWrapper):
+    """Registered adapter for P2 SAR-MAE pretrained ``RotCausalCenterNet`` + TBD."""
+
+    name = "rot_center_p2_tbd"
+
+    def __init__(
+        self,
+        checkpoint_path: str | Path = "runs/p2_rot_center/weights/rot_center_p2_tbd.json",
+        threshold: Optional[float] = None,
+        nms_iou: Optional[float] = None,
+        occupancy_power: Optional[float] = None,
+        tbd_enabled: bool = True,
+        tbd_vel_lead: Optional[float] = None,
+        use_affine: bool = True,
+        device: str = "auto",
+    ) -> None:
+        super().__init__(
+            checkpoint_path=checkpoint_path,
+            threshold=threshold,
+            nms_iou=nms_iou,
+            occupancy_power=occupancy_power,
+            tbd_enabled=tbd_enabled,
+            tbd_vel_lead=tbd_vel_lead,
+            use_affine=use_affine,
+            device=device,
+        )
+
+
 DETECTOR_REGISTRY: Dict[str, Type[CausalShadowDetector]] = {
     "baseline": BaselineCausalDetector,
     "multi_interval_baseline": MultiIntervalBaselineDetector,
@@ -978,6 +1034,8 @@ DETECTOR_REGISTRY: Dict[str, Type[CausalShadowDetector]] = {
     "radar_center_tbd": RadarCenterTBDDetectorWrapper,
     "rot_center_causal": RotCenterCausalDetectorWrapper,
     "rot_center_tbd": RotCenterTBDDetectorWrapper,
+    "rot_center_p2_causal": RotCenterP2CausalDetectorWrapper,
+    "rot_center_p2_tbd": RotCenterP2TBDDetectorWrapper,
 }
 
 

@@ -20,6 +20,7 @@
 | **`radar_center_tbd`** | 复用 `radar_center_causal` | 0.07 | **0.0193** | **0.1885** | **0.108** | 0.152 | **0.1265** | 6.25 | 0.0205 | **0.1343** |
 | `rot_center_causal`（`0.562M` C4+GRU） | SNL 1–520（D4+SO2+CopyPaste） | 0.22 | 0.0041 | 0.0340 | — | — | — | 10.99 | — | — |
 | `rot_center_tbd`（`0.562M` C4+GRU+TBD） | 复用 `rot_center_causal` | 0.16 | 0.0103 | 0.1187 | 0.044 | 0.090 | 0.0588 | 9.82 | **0.0318** | 0.0735 |
+| `rot_center_p2_tbd`（`0.562M` SAR-MAE+三源+TBD） | SAR-MAE + SNL/互斥 ICEYE | 0.16 | 0.0049 | 0.1206 | 0.042 | 0.061 | 0.0494 | 7.01 | 0.0191 | 0.0580 |
 | `radar_center_synth`（圆周 Sim-to-Real） | 零 SNL 标注（28 段圆周旋转仿真） | — | 0.0016 | 0.0606 | — | — | — | 38.45 | 0.0106 | 0.0261 |
 
 > 补充说明：在 `radar_center_tbd` 上，MOT 指标相比 `radar_center_causal` 为 `IDF1: 0.0066 → 0.0174`、`HOTA: 0.0272 → 0.0313`、`DetA: 0.0508 → 0.0966`；`val 521–600` 区间最高达到 `mAP@0.5 = 0.0804 / mAP@0.3 = 0.3462`。单阶段 `C4` 等变 `rot_center_tbd` 的 `mAP@0.5` 跨旋转保持率（`test/val`）达 `59.2%`（高于 `radar_center_tbd` 的 `24.0%`），且在低虚警点取得全仓库最高 `Recall@1FA = 0.0318`。详表见 [snl-center-tbd/REPORT.md](../deliverables/snl-center-tbd/REPORT.md)、[p1-rot-center/REPORT.md](../deliverables/p1-rot-center/REPORT.md) 与 [unified-tbd-sim2real/REPORT.md](../deliverables/unified-tbd-sim2real/REPORT.md)。
@@ -30,18 +31,18 @@
 
 严格区分 **`real` 空场背景虚警率（FA/帧，越低越好）** 与 **`synthetic` 弱阴影注入检测精度（`mAP@0.5 / mAP@0.3`，越高越好）**：
 
-| 场景 / 域 | 指标口径 | `spd_unet_causal` | `spd_unet_tbd` | `yolo11_p2_registered` | `yolo11_p2_tbd` |
-| :--- | :--- | ---: | ---: | ---: | ---: |
-| `vsd_noisy_qatar` (`real`) | 空场 FA/帧 | 0.10 | 0.28 | 0.05 | **0.03** |
-| `vsd_noisy_australia` (`real`) | 空场 FA/帧 | **0.05** | 0.15 | 87.25 | 11.72 (`-86.6%`) |
-| `vsd_noisy_rotterdam` (`real`) | 空场 FA/帧 | 0.35 | 0.65 | 0.05 | **0.00** |
-| `iceye_6mc5kr` (`real`) | 空场 FA/帧 | **2.60** | 5.36 | 31.56 | 8.84 (`-72.0%`) |
-| `iceye_6qe022` (`real`) | 空场 FA/帧 | **0.00** | **0.00** | 2.40 | 1.24 |
-| `inj_vsd_noisy_qatar` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2304 / 0.3150 | **0.2764 / 0.4016** | 0.0664 / 0.1270 | 0.1592 / 0.2415 |
-| `inj_vsd_noisy_australia` (`synthetic`) | `mAP@0.5 / 0.3` | **0.2356** / 0.3363 | 0.2092 / **0.3476** | — | 0.0121 / 0.0131 |
-| `inj_vsd_noisy_rotterdam` (`synthetic`) | `mAP@0.5 / 0.3` | 0.3190 / 0.4224 | **0.3651 / 0.5281** | 0.1331 / 0.1749 | 0.1288 / 0.2450 |
-| `inj_iceye_6mc5kr` (`synthetic`) | `mAP@0.5 / 0.3` | 0.1942 / 0.3019 | **0.2139 / 0.3602** | — | 0.1937 / 0.2746 |
-| `inj_iceye_6qe022` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2698 / 0.3997 | **0.3360 / 0.4845** | 0.1352 / 0.2408 | 0.1220 / 0.2810 |
+| 场景 / 域 | 指标口径 | `spd_unet_causal` | `spd_unet_tbd` | `yolo11_p2_registered` | `yolo11_p2_tbd` | **`rot_center_p2_tbd`** |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| `vsd_noisy_qatar` (`real`) | 空场 FA/帧 | 0.10 | 0.28 | 0.05 | **0.03** | 0.10 |
+| `vsd_noisy_australia` (`real`) | 空场 FA/帧 | **0.05** | 0.15 | 87.25 | 11.72 (`-86.6%`) | 1.38 |
+| `vsd_noisy_rotterdam` (`real`) | 空场 FA/帧 | 0.35 | 0.65 | 0.05 | **0.00** | 0.38 |
+| `iceye_6mc5kr` (`real`) | 空场 FA/帧 | **2.60** | 5.36 | 31.56 | 8.84 (`-72.0%`) | 13.84 |
+| `iceye_6qe022` (`real`) | 空场 FA/帧 | **0.00** | **0.00** | 2.40 | 1.24 | 0.60 |
+| `inj_vsd_noisy_qatar` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2304 / 0.3150 | **0.2764** / 0.4016 | 0.0664 / 0.1270 | 0.1592 / 0.2415 | 0.2020 / **0.5924** |
+| `inj_vsd_noisy_australia` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2356 / 0.3363 | 0.2092 / 0.3476 | — | 0.0121 / 0.0131 | **0.2462 / 0.5193** |
+| `inj_vsd_noisy_rotterdam` (`synthetic`) | `mAP@0.5 / 0.3` | 0.3190 / 0.4224 | **0.3651** / 0.5281 | 0.1331 / 0.1749 | 0.1288 / 0.2450 | 0.1816 / **0.5705** |
+| `inj_iceye_6mc5kr` (`synthetic`) | `mAP@0.5 / 0.3` | 0.1942 / 0.3019 | **0.2139** / 0.3602 | — | 0.1937 / 0.2746 | 0.2002 / **0.5575** |
+| `inj_iceye_6qe022` (`synthetic`) | `mAP@0.5 / 0.3` | 0.2698 / 0.3997 | **0.3360** / 0.4845 | 0.1352 / 0.2408 | 0.1220 / 0.2810 | 0.2617 / **0.6048** |
 
 ---
 

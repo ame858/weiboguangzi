@@ -68,6 +68,8 @@ flowchart LR
 | `radar_center_tbd` | `RadarCenterTBDDetectorWrapper` | `radar_center_causal` + `CausalAffineTBDTracker`（仿射稳像 Kalman、低分候选用阴影物理残差与运动一致性重打分、1 帧滑行及滞后补偿） | `runs/snl_center_v2/weights/radar_center_tbd.json` |
 | `rot_center_causal` | `RotCenterCausalDetectorWrapper` | `IsotropicRadarFrontend` + 精确 `C4` 群等变编码-解码（`C4DualPool2d`）+ 仿射运动补偿 `CausalEgoConvGRU` + `Center-NWD` 头（`0.562M` 单阶段） | `runs/p1_rot_center/weights/rot_center_causal.json` |
 | `rot_center_tbd` | `RotCenterTBDDetectorWrapper` | `rot_center_causal` + `CausalAffineTBDTracker`（GPU 预计算 `shadow_maps`） | `runs/p1_rot_center/weights/rot_center_tbd.json` |
+| `rot_center_p2_causal` | `RotCenterP2CausalDetectorWrapper` | SAR-MAE 多源预训练 `C4` 编码器 + 三源均衡微调 `RotCausalCenterNet`（`0.562M`） | `runs/p2_rot_center/weights/rot_center_p2_causal.json` |
+| `rot_center_p2_tbd` | `RotCenterP2TBDDetectorWrapper` | `rot_center_p2_causal` + `CausalAffineTBDTracker`（跨传感器泛化与低虚警抑噪） | `runs/p2_rot_center/weights/rot_center_p2_tbd.json` |
 
 ### 4. 评测隔离、指标与标准化产物（`videosar/experiment.py`, `videosar/metrics.py`）
 - **域隔离保护**：`ExperimentRunner` 强制把实测结果写入 `metrics.json["real_blind_eval"]`，仿真消融写入 `metrics.json["synthetic_ablation"]`，代码层禁止跨域混池计算总均值。
